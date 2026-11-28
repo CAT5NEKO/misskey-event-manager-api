@@ -71,6 +71,9 @@ func (ns *NotificationScheduler) notifyDue(events []model.Event) {
 		if event.Deadline == nil {
 			continue
 		}
+		if !now.Before(*event.Deadline) {
+			continue
+		}
 
 		for i, timingMin := range event.NotificationTiming {
 			if len(event.NotifiedAt) > i && !event.NotifiedAt[i].IsZero() {
@@ -82,7 +85,15 @@ func (ns *NotificationScheduler) notifyDue(events []model.Event) {
 				continue
 			}
 
-			ns.sendNotifications(event, i, timingMin)
+			bodyTiming := timingMin
+			if now.Sub(notifyAt) > time.Minute {
+				bodyTiming = int(event.Deadline.Sub(now).Minutes())
+				if bodyTiming < 0 {
+					continue
+				}
+			}
+
+			ns.sendNotifications(event, i, bodyTiming)
 		}
 	}
 }
@@ -183,11 +194,11 @@ func (ns *NotificationScheduler) sendNotifications(event model.Event, timingInde
 	switch {
 	case attempted == 0:
 		ns.markNotified(event, timingIndex, timingMin)
-	case succeeded > 0:
+	case succeeded == attempted:
 		log.Printf("notification sent for event %s (timing %d min): %d/%d recipients", event.Title, timingMin, succeeded, attempted)
 		ns.markNotified(event, timingIndex, timingMin)
 	default:
-		log.Printf("notification delivery failed for event %s (timing %d min): 0/%d recipients; will retry", event.Title, timingMin, attempted)
+		log.Printf("notification delivery failed for event %s (timing %d min): %d/%d recipients; will retry", event.Title, timingMin, succeeded, attempted)
 	}
 }
 

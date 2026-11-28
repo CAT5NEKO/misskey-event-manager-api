@@ -185,6 +185,25 @@ func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID,
 		Status:  model.ParticipantStatusAttending,
 	})
 
+	if event.Deadline != nil && len(event.NotificationTiming) > 0 {
+		now := time.Now()
+		notified := make(model.TimeArray, len(event.NotificationTiming))
+		anySet := false
+		for i, timing := range event.NotificationTiming {
+			notifyAt := event.Deadline.Add(-time.Duration(timing) * time.Minute)
+			if !notifyAt.After(now) {
+				notified[i] = now
+				anySet = true
+			}
+		}
+		if anySet {
+			if err := s.eventRepo.SetNotifiedAt(event.ID, notified); err != nil {
+				return nil, err
+			}
+			event.NotifiedAt = notified
+		}
+	}
+
 	s.logAudit(creatorID, "event.create", "event", &event.ID, ipAddress, userAgent, nil)
 	return event, nil
 }
