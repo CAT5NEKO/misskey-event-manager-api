@@ -82,7 +82,7 @@ func (r *ParticipantRepo) ListByEventWithUsers(eventID uuid.UUID) ([]model.Parti
 	}
 	defer rows.Close()
 
-	var participants []model.Participant
+	participants := make([]model.Participant, 0)
 	for rows.Next() {
 		var p model.Participant
 		if err := rows.Scan(&p.ID, &p.EventID, &p.UserID, &p.Status, &p.Comment,
@@ -90,6 +90,9 @@ func (r *ParticipantRepo) ListByEventWithUsers(eventID uuid.UUID) ([]model.Parti
 			return nil, err
 		}
 		participants = append(participants, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return participants, nil
 }

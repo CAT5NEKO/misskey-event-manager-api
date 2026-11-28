@@ -164,6 +164,9 @@ func (r *EventRepo) List(filterStatus, filter string, userID uuid.UUID, particip
 		}
 		events = append(events, e)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
 	return events, total, nil
 }
 
@@ -201,6 +204,9 @@ func (r *EventRepo) ListAll(page, limit int) ([]model.Event, int, error) {
 			e.NotificationTiming = append(e.NotificationTiming, int(n))
 		}
 		events = append(events, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
 	}
 	return events, total, nil
 }
@@ -288,6 +294,9 @@ func (r *EventRepo) FindEventsNeedingNotification() ([]model.Event, error) {
 		}
 		events = append(events, e)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return events, nil
 }
 
@@ -312,7 +321,7 @@ func (r *EventRepo) CountActiveByUser(userID uuid.UUID) (int, error) {
 }
 
 func scanParticipants(rows *sql.Rows) ([]model.Participant, error) {
-	var participants []model.Participant
+	participants := make([]model.Participant, 0)
 	for rows.Next() {
 		var p model.Participant
 		if err := rows.Scan(&p.ID, &p.EventID, &p.UserID, &p.Status, &p.Comment,
@@ -320,6 +329,9 @@ func scanParticipants(rows *sql.Rows) ([]model.Participant, error) {
 			return nil, err
 		}
 		participants = append(participants, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return participants, nil
 }

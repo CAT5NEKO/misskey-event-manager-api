@@ -90,7 +90,7 @@ func (r *AuditLogRepo) List(params model.AuditLogListParams) (*model.PaginatedAu
 	}
 	defer rows.Close()
 
-	var logs []model.AuditLog
+	logs := make([]model.AuditLog, 0)
 	for rows.Next() {
 		var l model.AuditLog
 		var detailsBytes []byte
@@ -102,6 +102,9 @@ func (r *AuditLogRepo) List(params model.AuditLogListParams) (*model.PaginatedAu
 			l.Details = json.RawMessage(detailsBytes)
 		}
 		logs = append(logs, l)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	return &model.PaginatedAuditLogs{

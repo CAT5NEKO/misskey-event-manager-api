@@ -2,6 +2,7 @@ package repository
 
 import (
 	"database/sql"
+	"strings"
 
 	"miSchedule/internal/auth"
 	"miSchedule/internal/model"
@@ -104,11 +105,18 @@ func (r *UserRepo) Delete(userID uuid.UUID) error {
 	return err
 }
 
+func escapeLikePattern(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `%`, `\%`)
+	s = strings.ReplaceAll(s, `_`, `\_`)
+	return s
+}
+
 func (r *UserRepo) List(page, limit int, search string) ([]model.User, int, error) {
 	var total int
-	searchPattern := "%" + search + "%"
+	searchPattern := "%" + escapeLikePattern(search) + "%"
 	err := r.db.QueryRow(
-		`SELECT COUNT(*) FROM users WHERE misskey_username ILIKE $1 OR name ILIKE $1 OR misskey_host ILIKE $1`,
+		`SELECT COUNT(*) FROM users WHERE misskey_username ILIKE $1 ESCAPE '\' OR name ILIKE $1 ESCAPE '\' OR misskey_host ILIKE $1 ESCAPE '\'`,
 		searchPattern,
 	).Scan(&total)
 	if err != nil {
@@ -118,7 +126,7 @@ func (r *UserRepo) List(page, limit int, search string) ([]model.User, int, erro
 	offset := (page - 1) * limit
 	rows, err := r.db.Query(
 		`SELECT id, misskey_user_id, misskey_username, misskey_host, misskey_token, name, avatar_url, is_admin, is_active, last_login_at, created_at, updated_at
-		FROM users WHERE misskey_username ILIKE $1 OR name ILIKE $1 OR misskey_host ILIKE $1
+		FROM users WHERE misskey_username ILIKE $1 ESCAPE '\' OR name ILIKE $1 ESCAPE '\' OR misskey_host ILIKE $1 ESCAPE '\'
 		ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
 		searchPattern, limit, offset,
 	)
@@ -127,7 +135,7 @@ func (r *UserRepo) List(page, limit int, search string) ([]model.User, int, erro
 	}
 	defer rows.Close()
 
-	var users []model.User
+	users := make([]model.User, 0)
 	for rows.Next() {
 		var u model.User
 		if err := rows.Scan(&u.ID, &u.MisskeyUserID, &u.MisskeyUsername, &u.MisskeyHost,
@@ -136,6 +144,9 @@ func (r *UserRepo) List(page, limit int, search string) ([]model.User, int, erro
 			return nil, 0, err
 		}
 		users = append(users, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
 	}
 	return users, total, nil
 }
