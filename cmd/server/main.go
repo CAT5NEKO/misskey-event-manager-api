@@ -104,7 +104,7 @@ func main() {
 	adminService.SeedInstances()
 
 	notificationScheduler := notifier.NewNotificationScheduler(
-		cfg, eventRepo, participantRepo, userRepo, auditRepo,
+		cfg, eventRepo, participantRepo, availabilityRepo, userRepo, auditRepo,
 	)
 	notificationScheduler.Run()
 

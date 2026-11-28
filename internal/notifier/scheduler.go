@@ -17,23 +17,25 @@ import (
 )
 
 type NotificationScheduler struct {
-	cfg             *config.Config
-	eventRepo       *repository.EventRepo
-	participantRepo *repository.ParticipantRepo
-	userRepo        *repository.UserRepo
-	auditRepo       *repository.AuditLogRepo
+	cfg              *config.Config
+	eventRepo        *repository.EventRepo
+	participantRepo  *repository.ParticipantRepo
+	availabilityRepo *repository.AvailabilityRepo
+	userRepo         *repository.UserRepo
+	auditRepo        *repository.AuditLogRepo
 }
 
 func NewNotificationScheduler(
 	cfg *config.Config,
 	eventRepo *repository.EventRepo,
 	participantRepo *repository.ParticipantRepo,
+	availabilityRepo *repository.AvailabilityRepo,
 	userRepo *repository.UserRepo,
 	auditRepo *repository.AuditLogRepo,
 ) *NotificationScheduler {
 	return &NotificationScheduler{
 		cfg: cfg, eventRepo: eventRepo, participantRepo: participantRepo,
-		userRepo: userRepo, auditRepo: auditRepo,
+		availabilityRepo: availabilityRepo, userRepo: userRepo, auditRepo: auditRepo,
 	}
 }
 
@@ -62,7 +64,104 @@ func (ns *NotificationScheduler) cycle(interval time.Duration) {
 		return
 	}
 	ns.notifyDue(events, interval)
+	ns.notifyDecisionsDue()
+	ns.notifyFinalizeDue()
 	time.Sleep(nextNotifyDelay(events, interval, time.Now()))
+}
+
+func (ns *NotificationScheduler) notifyDecisionsDue() {
+	events, err := ns.eventRepo.FindEventsNeedingDecisionNotification()
+	if err != nil {
+		log.Printf("decision notification check error: %v", err)
+		return
+	}
+	for _, event := range events {
+		creator, err := ns.userRepo.FindByID(event.CreatorID)
+		if err != nil || creator == nil || !creator.IsActive {
+			ns.eventRepo.SetDecisionNotifiedAt(event.ID, time.Now())
+			continue
+		}
+		token, err := ns.userRepo.DecryptToken(creator)
+		if err != nil {
+			continue
+		}
+		body := buildDecisionNotificationBody(event.Title, event.ID, ns.cfg.PublicURL)
+		if ns.sendNotification(creator.MisskeyHost, token, body) {
+			ns.eventRepo.SetDecisionNotifiedAt(event.ID, time.Now())
+		}
+	}
+}
+
+func (ns *NotificationScheduler) notifyFinalizeDue() {
+	events, err := ns.eventRepo.FindEventsNeedingFinalizeNotification()
+	if err != nil {
+		log.Printf("finalize notification check error: %v", err)
+		return
+	}
+	for _, event := range events {
+		if event.EventDate == nil {
+			ns.eventRepo.SetFinalizeNotifiedAt(event.ID, time.Now())
+			continue
+		}
+		idx := finalizedDateIndex(event.CandidateDates, *event.EventDate)
+		if idx < 0 {
+			ns.eventRepo.SetFinalizeNotifiedAt(event.ID, time.Now())
+			continue
+		}
+
+		availabilities, err := ns.availabilityRepo.ListByEvent(event.ID)
+		if err != nil {
+			continue
+		}
+
+		attempted := 0
+		succeeded := 0
+		for _, a := range availabilities {
+			if a.UserID == event.CreatorID {
+				continue
+			}
+			if idx >= len(a.Marks) {
+				continue
+			}
+			var body string
+			switch a.Marks[idx] {
+			case model.MarkYes:
+				body = buildFinalizeAttendingBody(event.Title, event.ID, *event.EventDate, ns.cfg.PublicURL)
+			case model.MarkMaybe:
+				body = buildFinalizeMaybeBody(event.Title, event.ID, *event.EventDate, ns.cfg.PublicURL)
+			default:
+				continue
+			}
+
+			user, err := ns.userRepo.FindByID(a.UserID)
+			if err != nil || user == nil || !user.IsActive {
+				continue
+			}
+			token, err := ns.userRepo.DecryptToken(user)
+			if err != nil {
+				continue
+			}
+
+			attempted++
+			if ns.sendNotification(user.MisskeyHost, token, body) {
+				succeeded++
+			}
+		}
+
+		if attempted == 0 || succeeded == attempted {
+			ns.eventRepo.SetFinalizeNotifiedAt(event.ID, time.Now())
+		}
+	}
+}
+
+func finalizedDateIndex(candidateDates []string, finalized time.Time) int {
+	target := finalized.UTC().Format("2006-01-02")
+	for i, d := range candidateDates {
+		if d == target {
+			return i
+		}
+	}
+	return -1
 }
 
 func (ns *NotificationScheduler) notifyDue(events []model.Event, interval time.Duration) {
@@ -142,6 +241,29 @@ func buildNotificationBody(title string, eventID uuid.UUID, timingMin int, event
 	return body
 }
 
+func eventLink(eventURLBase string, eventID uuid.UUID) string {
+	if eventURLBase == "" {
+		return ""
+	}
+	return fmt.Sprintf("\n%s/events/%s", eventURLBase, eventID.String())
+}
+
+func buildDecisionNotificationBody(title string, eventID uuid.UUID, eventURLBase string) string {
+	return fmt.Sprintf("[日程決定のお願い] %s\n回答期限を迎えました。日程を確定してください。%s", title, eventLink(eventURLBase, eventID))
+}
+
+func formatFinalizedDate(t time.Time) string {
+	return t.Format("2006年1月2日")
+}
+
+func buildFinalizeAttendingBody(title string, eventID uuid.UUID, finalized time.Time, eventURLBase string) string {
+	return fmt.Sprintf("[日程確定] %s\n日程が決まりました：%s\nあなたは「参加」で登録されました。%s", title, formatFinalizedDate(finalized), eventLink(eventURLBase, eventID))
+}
+
+func buildFinalizeMaybeBody(title string, eventID uuid.UUID, finalized time.Time, eventURLBase string) string {
+	return fmt.Sprintf("[日程確定] %s\n日程が決まりました：%s\n参加する場合は、イベントページから「参加」を押してください。%s", title, formatFinalizedDate(finalized), eventLink(eventURLBase, eventID))
+}
+
 func (ns *NotificationScheduler) sendNotifications(event model.Event, timingIndex, timingMin int) {
 	handled := make(map[uuid.UUID]bool)
 	attempted := 0
@@ -211,7 +333,10 @@ func (ns *NotificationScheduler) markNotified(event model.Event, timingIndex, ti
 
 func (ns *NotificationScheduler) sendSingleNotification(host, token, title string, eventID uuid.UUID, timingMin int) bool {
 	body := buildNotificationBody(title, eventID, timingMin, ns.cfg.PublicURL)
+	return ns.sendNotification(host, token, body)
+}
 
+func (ns *NotificationScheduler) sendNotification(host, token, body string) bool {
 	payload := map[string]interface{}{
 		"body": body,
 	}
