@@ -96,8 +96,6 @@ type UpdateEventInput struct {
 	present map[string]bool
 }
 
-// UnmarshalJSON records which keys were present so the service can distinguish
-// an omitted field ("leave unchanged") from an explicit null ("clear").
 func (u *UpdateEventInput) UnmarshalJSON(data []byte) error {
 	type alias UpdateEventInput
 	var a alias

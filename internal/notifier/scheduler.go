@@ -54,9 +54,6 @@ func (ns *NotificationScheduler) Run() {
 	}
 }
 
-// cycle sends due notifications, then sleeps until the nearest future notification
-// time (capped at interval so newly created or updated events are discovered in time).
-// A single DB query feeds both steps.
 func (ns *NotificationScheduler) cycle(interval time.Duration) {
 	events, err := ns.eventRepo.FindEventsNeedingNotification()
 	if err != nil {
@@ -185,7 +182,6 @@ func (ns *NotificationScheduler) sendNotifications(event model.Event, timingInde
 
 	switch {
 	case attempted == 0:
-		// No deliverable recipients: mark so we don't retry forever.
 		ns.markNotified(event, timingIndex, timingMin)
 	case succeeded > 0:
 		log.Printf("notification sent for event %s (timing %d min): %d/%d recipients", event.Title, timingMin, succeeded, attempted)

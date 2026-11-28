@@ -47,7 +47,6 @@ func equalInts(a, b []int) bool {
 
 const maxTimingMinutes = 10 * 365 * 24 * 60
 
-// normalizeTimings drops duplicates and rejects non-positive or absurd values.
 func normalizeTimings(t []int) ([]int, error) {
 	out := make([]int, 0, len(t))
 	seen := make(map[int]bool, len(t))
@@ -83,8 +82,6 @@ func validParticipantStatus(status string) bool {
 	return false
 }
 
-// remapNotified carries sent markers over to the new timing list by value, so
-// that merely adding or reordering timings does not resend delivered reminders.
 func remapNotified(oldTiming []int, oldNotified model.TimeArray, newTiming []int) model.TimeArray {
 	used := make([]bool, len(oldTiming))
 	out := make(model.TimeArray, len(newTiming))
@@ -136,8 +133,6 @@ func (s *EventService) EventTitle(id uuid.UUID) (string, error) {
 }
 
 func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID, ipAddress, userAgent string) (*model.Event, error) {
-	// An omitted notification_timing uses the configured defaults; an explicit
-	// empty array means "no notifications".
 	timings := input.NotificationTiming
 	if !input.Has("notification_timing") {
 		timings = s.defaultNotificationTiming()
@@ -421,7 +416,6 @@ func (s *EventService) Join(eventID uuid.UUID, userID uuid.UUID, input model.Joi
 	}
 
 	if existing != nil {
-		// An omitted status means "change nothing"; only the comment is updated.
 		status := existing.Status
 		if input.Status != "" {
 			status = input.Status

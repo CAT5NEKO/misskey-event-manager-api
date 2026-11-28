@@ -100,9 +100,6 @@ func argsContain(args []interface{}, want interface{}) bool {
 	return false
 }
 
-// TestBuildEventListQuery_PlaceholderIntegrity verifies requirement 1: every
-// placeholder used in the count and query SQL is exactly 1..len(args) for the
-// corresponding argument slice.
 func TestBuildEventListQuery_PlaceholderIntegrity(t *testing.T) {
 	userID := testUserID()
 	for _, c := range allEventListCases() {
@@ -116,9 +113,6 @@ func TestBuildEventListQuery_PlaceholderIntegrity(t *testing.T) {
 	}
 }
 
-// TestBuildEventListQuery_ArgCountAndOrder verifies requirement 2: the query
-// args are the count args followed by limit and offset, and the userID is
-// wired into the right predicate.
 func TestBuildEventListQuery_ArgCountAndOrder(t *testing.T) {
 	const limit, offset = 25, 50
 	userID := testUserID()
@@ -163,9 +157,6 @@ func TestBuildEventListQuery_ArgCountAndOrder(t *testing.T) {
 	}
 }
 
-// TestBuildEventListQuery_ParticipatingStatusPlaceholder verifies requirement 3:
-// the participating status predicate must not reuse the userID placeholder (the
-// historical bug where ep.user_id and e.status both used $1).
 func TestBuildEventListQuery_ParticipatingStatusPlaceholder(t *testing.T) {
 	userID := testUserID()
 	tested := 0
@@ -202,9 +193,6 @@ func TestBuildEventListQuery_ParticipatingStatusPlaceholder(t *testing.T) {
 	}
 }
 
-// TestBuildEventListQuery_FilterStatusOnlyWithoutFilter verifies requirement 4:
-// filterStatus is only applied when filter is empty; for "active"/"past" the
-// status argument is intentionally ignored.
 func TestBuildEventListQuery_FilterStatusOnlyWithoutFilter(t *testing.T) {
 	userID := testUserID()
 	statusPlaceholderRe := regexp.MustCompile(`e\.status = \$`)
@@ -240,7 +228,6 @@ func TestBuildEventListQuery_FilterStatusOnlyWithoutFilter(t *testing.T) {
 	}
 }
 
-// TestEventListFilterSQL verifies requirement 5: the textual filter fragments.
 func TestEventListFilterSQL(t *testing.T) {
 	if got, want := eventListFilterSQL("active"), " AND e.status = 'active' AND (COALESCE(e.deadline, e.event_date) IS NULL OR COALESCE(e.deadline, e.event_date) > NOW())"; got != want {
 		t.Errorf("active filter = %q, want %q", got, want)
@@ -256,8 +243,6 @@ func TestEventListFilterSQL(t *testing.T) {
 	}
 }
 
-// TestBuildEventListQuery_LimitOffsetPlaceholders verifies requirement 6: the
-// LIMIT/OFFSET placeholders are len(args)+1 and len(args)+2.
 func TestBuildEventListQuery_LimitOffsetPlaceholders(t *testing.T) {
 	userID := testUserID()
 	for _, c := range allEventListCases() {

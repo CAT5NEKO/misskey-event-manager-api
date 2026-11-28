@@ -17,8 +17,6 @@ func NewInstanceRepo(db *sql.DB) *InstanceRepo {
 	return &InstanceRepo{db: db}
 }
 
-// NormalizeHost trims spaces, strips a leading scheme, trims trailing slashes,
-// and lowercases the host so allowlist comparisons are consistent.
 func NormalizeHost(host string) string {
 	host = strings.TrimSpace(host)
 	host = strings.TrimPrefix(host, "http://")

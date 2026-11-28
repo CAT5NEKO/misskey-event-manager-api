@@ -75,8 +75,6 @@ func eventListFilterSQL(filter string) string {
 	return ""
 }
 
-// buildEventListQuery is pure so placeholder numbering and argument order can be
-// unit-tested without a database.
 func buildEventListQuery(filterStatus, filter string, userID uuid.UUID, participating bool, limit, offset int) eventListQuery {
 	filterSQL := eventListFilterSQL(filter)
 

@@ -184,8 +184,6 @@ func (s *AuthService) Refresh(refreshTokenStr, ipAddress, userAgent string) (*mo
 		return nil, err
 	}
 	if !consumed {
-		// The token could not be consumed. If it exists and was already revoked,
-		// this is a replay of a rotated token: revoke the whole family.
 		if _, fam, revoked, findErr := s.refreshRepo.FindByHash(tokenHash); findErr == nil && fam != "" && revoked {
 			_ = s.refreshRepo.RevokeAllInFamily(fam)
 			s.logAudit(user.ID, "user.refresh_reuse", "user", &user.ID, ipAddress, userAgent, nil)
