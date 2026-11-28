@@ -31,6 +31,14 @@ docker compose -f docker-compose.dev.yml up -d
 
 環境変数の詳細は`.env.example`を参照してください。
 
+### シークレットと本番運用
+
+- `JWT_SECRET` / `JWT_REFRESH_SECRET` は 32 バイト以上のランダム値を使用してください（例: `openssl rand -base64 48`）。これらをローテーションすると既存の全セッションが無効になり、ユーザーは再ログインが必要になります。
+- `ENCRYPTION_KEY` は正確に 32 バイトである必要があります。変更すると保存済みの Misskey トークンを復号できなくなり、全ユーザーが再ログイン（再暗号化）する必要があります。
+- Cloudflare Tunnel などのリバースプロキシ配下で稼働する場合は `TRUST_PROXY=true` を設定してください。この場合、オリジンサーバーを直接公開しないでください。
+- `BLOCK_PRIVATE_INSTANCES` はデフォルト `false` です。許可リストのインスタンスがすべて公開インスタンスである場合のみ `true` にしてください。有効化すると LAN や `host.docker.internal` への接続もブロックされます。
+- `DEV_MODE` は開発専用です。`true` にすると HTTP での MiAuth と localhost オリジンの CORS が許可されるため、本番環境では必ず `false` にしてください。
+
 ## フロントエンド配信（OGP付き）
 
 Goサーバーはビルド済みのフロントエンド(`frontend/dist`)を`static/frontend_dist`へ
