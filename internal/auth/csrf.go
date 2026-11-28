@@ -2,6 +2,7 @@ package auth
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"sync"
 	"time"
@@ -56,7 +57,22 @@ func (s *CSRFStore) Validate(sessionID, token string) bool {
 		s.mu.Unlock()
 		return false
 	}
-	return entry.Token == token
+	if subtle.ConstantTimeCompare([]byte(entry.Token), []byte(token)) != 1 {
+		return false
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	current, ok := s.tokens[sessionID]
+	if !ok {
+		return false
+	}
+	if subtle.ConstantTimeCompare([]byte(current.Token), []byte(token)) != 1 {
+		return false
+	}
+	delete(s.tokens, sessionID)
+	return true
 }
 
 func (s *CSRFStore) Remove(sessionID string) {

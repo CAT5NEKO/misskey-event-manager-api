@@ -17,11 +17,9 @@ func TestCSRFGenerateAndValidate(t *testing.T) {
 		}
 	})
 
-	t.Run("validation is not single-use in current implementation", func(t *testing.T) {
-		// The store does not delete the token on successful validation, so the
-		// same token remains valid until it expires or a new one is generated.
-		if !store.Validate(session, token) {
-			t.Fatal("second Validate returned false; expected current implementation to keep token valid")
+	t.Run("token cannot be reused after successful validation", func(t *testing.T) {
+		if store.Validate(session, token) {
+			t.Fatal("second Validate returned true; token should be single-use")
 		}
 	})
 
@@ -67,11 +65,29 @@ func TestCSRFRemove(t *testing.T) {
 	const session = "session-1"
 
 	token := store.Generate(session)
-	if !store.Validate(session, token) {
-		t.Fatal("token should validate before removal")
-	}
 	store.Remove(session)
 	if store.Validate(session, token) {
 		t.Fatal("token should not validate after removal")
+	}
+}
+
+func TestCSRFValidateIsSingleUse(t *testing.T) {
+	store := NewCSRFStore()
+	const session = "session-single-use"
+
+	token := store.Generate(session)
+	if !store.Validate(session, token) {
+		t.Fatal("first Validate returned false for fresh token")
+	}
+	if store.Validate(session, token) {
+		t.Fatal("second Validate returned true; token should be single-use")
+	}
+
+	fresh := store.Generate(session)
+	if fresh == token {
+		t.Fatal("regenerated token should differ from the consumed token")
+	}
+	if !store.Validate(session, fresh) {
+		t.Fatal("freshly generated token should validate")
 	}
 }
