@@ -61,12 +61,16 @@ func (ns *NotificationScheduler) cycle(interval time.Duration) {
 		time.Sleep(interval)
 		return
 	}
-	ns.notifyDue(events)
+	ns.notifyDue(events, interval)
 	time.Sleep(nextNotifyDelay(events, interval, time.Now()))
 }
 
-func (ns *NotificationScheduler) notifyDue(events []model.Event) {
+func (ns *NotificationScheduler) notifyDue(events []model.Event, interval time.Duration) {
 	now := time.Now()
+	grace := 2 * interval
+	if grace < 5*time.Minute {
+		grace = 5 * time.Minute
+	}
 	for _, event := range events {
 		if event.Deadline == nil {
 			continue
@@ -85,15 +89,12 @@ func (ns *NotificationScheduler) notifyDue(events []model.Event) {
 				continue
 			}
 
-			bodyTiming := timingMin
-			if now.Sub(notifyAt) > time.Minute {
-				bodyTiming = int(event.Deadline.Sub(now).Minutes())
-				if bodyTiming < 0 {
-					continue
-				}
+			if now.Sub(notifyAt) > grace {
+				ns.markNotified(event, i, timingMin)
+				continue
 			}
 
-			ns.sendNotifications(event, i, bodyTiming)
+			ns.sendNotifications(event, i, timingMin)
 		}
 	}
 }
