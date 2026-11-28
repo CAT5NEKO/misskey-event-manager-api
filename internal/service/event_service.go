@@ -4,12 +4,25 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"time"
 
 	"miSchedule/internal/model"
 	"miSchedule/internal/repository"
 
 	"github.com/google/uuid"
 )
+
+func equalInts(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
 
 type EventService struct {
 	eventRepo       *repository.EventRepo
@@ -212,12 +225,19 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 	if input.EventDate != nil {
 		event.EventDate = input.EventDate
 	}
+
+	resetNotified := false
 	if input.Deadline != nil {
+		if event.Deadline == nil || !event.Deadline.Truncate(time.Minute).Equal(input.Deadline.Truncate(time.Minute)) {
+			resetNotified = true
+		}
 		event.Deadline = input.Deadline
 	}
 	if input.NotificationTiming != nil {
+		if !equalInts(event.NotificationTiming, *input.NotificationTiming) {
+			resetNotified = true
+		}
 		event.NotificationTiming = *input.NotificationTiming
-		event.NotifiedAt = nil
 	}
 	if input.Status != nil {
 		event.Status = *input.Status
@@ -228,6 +248,12 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 
 	if err := s.eventRepo.Update(event); err != nil {
 		return nil, err
+	}
+	if resetNotified {
+		if err := s.eventRepo.ResetNotifiedAt(eventID); err != nil {
+			return nil, err
+		}
+		event.NotifiedAt = nil
 	}
 
 	s.logAudit(userID, "event.update", "event", &eventID, ipAddress, userAgent, nil)

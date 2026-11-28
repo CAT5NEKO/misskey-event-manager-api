@@ -194,6 +194,11 @@ func (r *EventRepo) Delete(id uuid.UUID) error {
 	return err
 }
 
+func (r *EventRepo) ResetNotifiedAt(eventID uuid.UUID) error {
+	_, err := r.db.Exec(`UPDATE events SET notified_at = '{}' WHERE id = $1`, eventID)
+	return err
+}
+
 func (r *EventRepo) UpdateNotifiedAt(eventID uuid.UUID, timingIndex int, notifiedAt time.Time) error {
 	var nt []int64
 	var na model.TimeArray
