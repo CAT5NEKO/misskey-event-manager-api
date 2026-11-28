@@ -16,7 +16,7 @@ func NewInstanceRepo(db *sql.DB) *InstanceRepo {
 	return &InstanceRepo{db: db}
 }
 
-func (r *InstanceRepo) Create(id model.InstanceAllow) error {
+func (r *InstanceRepo) Create(id *model.InstanceAllow) error {
 	var createdBy interface{}
 	if id.CreatedBy != uuid.Nil {
 		createdBy = id.CreatedBy

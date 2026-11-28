@@ -157,7 +157,7 @@ func (s *AdminService) AddInstance(host, description string, adminID uuid.UUID, 
 		Enabled:     true,
 		CreatedBy:   adminID,
 	}
-	if err := s.instanceRepo.Create(inst); err != nil {
+	if err := s.instanceRepo.Create(&inst); err != nil {
 		return nil, err
 	}
 	s.logAudit(adminID, "instance.add", "instance", &inst.ID, ipAddress, userAgent, nil)
@@ -235,7 +235,7 @@ func (s *AdminService) SeedInstances() {
 		for _, host := range s.cfg.AllowedInstances {
 			existing, _ := s.instanceRepo.FindByHost(host)
 			if existing == nil {
-				s.instanceRepo.Create(model.InstanceAllow{
+				s.instanceRepo.Create(&model.InstanceAllow{
 					Host:      host,
 					Enabled:   true,
 					Protected: true,
