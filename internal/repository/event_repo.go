@@ -20,7 +20,7 @@ func NewEventRepo(db *sql.DB) *EventRepo {
 }
 
 func (r *EventRepo) Create(event *model.Event) error {
-	var notifTiming []int64
+	notifTiming := make([]int64, 0, len(event.NotificationTiming))
 	for _, n := range event.NotificationTiming {
 		notifTiming = append(notifTiming, int64(n))
 	}
@@ -51,6 +51,7 @@ func (r *EventRepo) FindByID(id uuid.UUID) (*model.Event, error) {
 	if err != nil {
 		return nil, err
 	}
+	event.NotificationTiming = make([]int, 0, len(notifTiming))
 	for _, n := range notifTiming {
 		event.NotificationTiming = append(event.NotificationTiming, int(n))
 	}
@@ -65,60 +66,73 @@ func (r *EventRepo) List(filterStatus, filter string, userID uuid.UUID, particip
 	offset := (page - 1) * limit
 
 	filterSQL := ""
-	args := []interface{}{}
-	if filter == "active" {
+	switch filter {
+	case "active":
 		filterSQL = " AND e.status = 'active' AND (COALESCE(e.deadline, e.event_date) IS NULL OR COALESCE(e.deadline, e.event_date) > NOW())"
-	} else if filter == "past" {
+	case "past":
 		filterSQL = " AND (e.status IN ('completed', 'cancelled') OR (e.status = 'active' AND COALESCE(e.deadline, e.event_date) IS NOT NULL AND COALESCE(e.deadline, e.event_date) <= NOW()))"
-	} else if filterStatus != "" {
-		filterSQL = " AND e.status = $1"
-		args = append(args, filterStatus)
 	}
 
 	if participating {
+		args := []interface{}{userID}
+		where := " WHERE ep.user_id = $1"
+		if filter == "" && filterStatus != "" {
+			args = append(args, filterStatus)
+			where += fmt.Sprintf(" AND e.status = $%d", len(args))
+		}
+		where += filterSQL
+
 		countSQL := `SELECT COUNT(DISTINCT e.id) FROM events e
-			INNER JOIN event_participants ep ON e.id = ep.event_id
-			WHERE ep.user_id = $1` + filterSQL
-		allArgs := append([]interface{}{userID}, args...)
-		err = r.db.QueryRow(countSQL, allArgs...).Scan(&total)
-		if err != nil {
+			INNER JOIN event_participants ep ON e.id = ep.event_id` + where
+		if err = r.db.QueryRow(countSQL, args...).Scan(&total); err != nil {
 			return nil, 0, err
 		}
 
+		limitArg := len(args) + 1
+		offsetArg := len(args) + 2
+		queryArgs := append(append([]interface{}{}, args...), limit, offset)
 		querySQL := `SELECT DISTINCT e.id, e.creator_id, e.title, e.description, e.location, e.notes,
 			 e.event_date, e.deadline, e.notification_timing, e.notified_at,
 			 e.status, e.link_only, e.created_at, e.updated_at
 			FROM events e
-			INNER JOIN event_participants ep ON e.id = ep.event_id
-			WHERE ep.user_id = $1` + filterSQL + `
+			INNER JOIN event_participants ep ON e.id = ep.event_id` + where + `
 			ORDER BY e.deadline ASC NULLS LAST, e.created_at DESC
-			LIMIT $` + fmt.Sprintf("%d", len(allArgs)+1) + ` OFFSET $` + fmt.Sprintf("%d", len(allArgs)+2)
-		allArgs = append(allArgs, limit, offset)
-		rows, err = r.db.Query(querySQL, allArgs...)
+			LIMIT $` + fmt.Sprintf("%d", limitArg) + ` OFFSET $` + fmt.Sprintf("%d", offsetArg)
+		rows, err = r.db.Query(querySQL, queryArgs...)
 	} else {
-		visFilter := fmt.Sprintf(" AND (e.link_only = FALSE OR e.creator_id = $%d)", len(args)+1)
-		countSQL := `SELECT COUNT(*) FROM events e WHERE 1=1` + filterSQL + visFilter
-		countArgs := append(args, userID)
-		err = r.db.QueryRow(countSQL, countArgs...).Scan(&total)
-		if err != nil {
+		args := []interface{}{}
+		where := " WHERE 1=1"
+		if filter == "" && filterStatus != "" {
+			args = append(args, filterStatus)
+			where += fmt.Sprintf(" AND e.status = $%d", len(args))
+		}
+		where += filterSQL
+
+		args = append(args, userID)
+		where += fmt.Sprintf(" AND (e.link_only = FALSE OR e.creator_id = $%d)", len(args))
+
+		countSQL := `SELECT COUNT(*) FROM events e` + where
+		if err = r.db.QueryRow(countSQL, args...).Scan(&total); err != nil {
 			return nil, 0, err
 		}
 
-		querySQL := `SELECT id, creator_id, title, description, location, notes,
-			 event_date, deadline, notification_timing, notified_at,
-			 status, link_only, created_at, updated_at
-			FROM events e WHERE 1=1` + filterSQL + visFilter + `
-			ORDER BY created_at DESC
-			LIMIT $` + fmt.Sprintf("%d", len(args)+2) + ` OFFSET $` + fmt.Sprintf("%d", len(args)+3)
-		allArgs := append(args, userID, limit, offset)
-		rows, err = r.db.Query(querySQL, allArgs...)
+		limitArg := len(args) + 1
+		offsetArg := len(args) + 2
+		queryArgs := append(append([]interface{}{}, args...), limit, offset)
+		querySQL := `SELECT e.id, e.creator_id, e.title, e.description, e.location, e.notes,
+			 e.event_date, e.deadline, e.notification_timing, e.notified_at,
+			 e.status, e.link_only, e.created_at, e.updated_at
+			FROM events e` + where + `
+			ORDER BY e.created_at DESC
+			LIMIT $` + fmt.Sprintf("%d", limitArg) + ` OFFSET $` + fmt.Sprintf("%d", offsetArg)
+		rows, err = r.db.Query(querySQL, queryArgs...)
 	}
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
 
-	var events []model.Event
+	events := []model.Event{}
 	for rows.Next() {
 		var e model.Event
 		var nt []int64
@@ -127,6 +141,7 @@ func (r *EventRepo) List(filterStatus, filter string, userID uuid.UUID, particip
 			&e.Status, &e.LinkOnly, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			return nil, 0, err
 		}
+		e.NotificationTiming = make([]int, 0, len(nt))
 		for _, n := range nt {
 			e.NotificationTiming = append(e.NotificationTiming, int(n))
 		}
@@ -155,7 +170,7 @@ func (r *EventRepo) ListAll(page, limit int) ([]model.Event, int, error) {
 	}
 	defer rows.Close()
 
-	var events []model.Event
+	events := []model.Event{}
 	for rows.Next() {
 		var e model.Event
 		var nt []int64
@@ -164,6 +179,7 @@ func (r *EventRepo) ListAll(page, limit int) ([]model.Event, int, error) {
 			&e.Status, &e.LinkOnly, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			return nil, 0, err
 		}
+		e.NotificationTiming = make([]int, 0, len(nt))
 		for _, n := range nt {
 			e.NotificationTiming = append(e.NotificationTiming, int(n))
 		}
@@ -173,7 +189,7 @@ func (r *EventRepo) ListAll(page, limit int) ([]model.Event, int, error) {
 }
 
 func (r *EventRepo) Update(event *model.Event) error {
-	var notifTiming []int64
+	notifTiming := make([]int64, 0, len(event.NotificationTiming))
 	for _, n := range event.NotificationTiming {
 		notifTiming = append(notifTiming, int64(n))
 	}
@@ -235,7 +251,7 @@ func (r *EventRepo) FindEventsNeedingNotification() ([]model.Event, error) {
 	}
 	defer rows.Close()
 
-	var events []model.Event
+	events := []model.Event{}
 	for rows.Next() {
 		var e model.Event
 		var nt []int64
@@ -244,6 +260,7 @@ func (r *EventRepo) FindEventsNeedingNotification() ([]model.Event, error) {
 			&e.Status, &e.LinkOnly, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			return nil, err
 		}
+		e.NotificationTiming = make([]int, 0, len(nt))
 		for _, n := range nt {
 			e.NotificationTiming = append(e.NotificationTiming, int(n))
 		}
