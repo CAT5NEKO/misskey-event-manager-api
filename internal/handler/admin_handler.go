@@ -148,6 +148,10 @@ func (h *AdminHandler) DeleteEvent(w http.ResponseWriter, r *http.Request) {
 	userAgent := r.UserAgent()
 
 	if err := h.adminService.DeleteEvent(eventID, adminID, ipAddress, userAgent); err != nil {
+		if errors.Is(err, service.ErrEventNotFound) {
+			respondError(w, http.StatusNotFound, err.Error())
+			return
+		}
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

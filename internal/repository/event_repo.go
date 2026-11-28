@@ -215,14 +215,15 @@ func (r *EventRepo) Update(event *model.Event) error {
 		notifTiming = append(notifTiming, int64(n))
 	}
 
-	_, err := r.db.Exec(
+	err := r.db.QueryRow(
 		`UPDATE events SET title=$1, description=$2, location=$3, notes=$4,
 		 event_date=$5, deadline=$6, notification_timing=$7, status=$8, link_only=$9, updated_at=NOW()
-		WHERE id=$10`,
+		WHERE id=$10
+		RETURNING updated_at`,
 		event.Title, event.Description, event.Location, event.Notes,
 		event.EventDate, event.Deadline, pq.Array(notifTiming),
 		event.Status, event.LinkOnly, event.ID,
-	)
+	).Scan(&event.UpdatedAt)
 	return err
 }
 
@@ -237,7 +238,7 @@ func (r *EventRepo) ResetNotifiedAt(eventID uuid.UUID) error {
 }
 
 func (r *EventRepo) SetNotifiedAt(eventID uuid.UUID, notifiedAt model.TimeArray) error {
-	_, err := r.db.Exec(`UPDATE events SET notified_at = $1, updated_at = NOW() WHERE id = $2`, notifiedAt, eventID)
+	_, err := r.db.Exec(`UPDATE events SET notified_at = $1 WHERE id = $2`, notifiedAt, eventID)
 	return err
 }
 
@@ -259,7 +260,7 @@ func (r *EventRepo) UpdateNotifiedAt(eventID uuid.UUID, timingIndex int, notifie
 	na[timingIndex] = notifiedAt
 
 	_, err = r.db.Exec(
-		`UPDATE events SET notified_at = $1, updated_at = NOW() WHERE id = $2`,
+		`UPDATE events SET notified_at = $1 WHERE id = $2`,
 		na, eventID,
 	)
 	return err

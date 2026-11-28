@@ -140,6 +140,13 @@ func (s *AdminService) ListEvents(page, limit int) (*model.PaginatedEvents, erro
 }
 
 func (s *AdminService) DeleteEvent(eventID, adminID uuid.UUID, ipAddress, userAgent string) error {
+	event, err := s.eventRepo.FindByID(eventID)
+	if err != nil {
+		return err
+	}
+	if event == nil {
+		return ErrEventNotFound
+	}
 	if err := s.eventRepo.Delete(eventID); err != nil {
 		return err
 	}
