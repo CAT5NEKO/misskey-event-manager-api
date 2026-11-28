@@ -58,20 +58,27 @@ func (r *EventRepo) FindByID(id uuid.UUID) (*model.Event, error) {
 	return event, nil
 }
 
-func (r *EventRepo) List(filterStatus, filter string, userID uuid.UUID, participating bool, page, limit int) ([]model.Event, int, error) {
-	var total int
-	var rows *sql.Rows
-	var err error
+type eventListQuery struct {
+	countSQL  string
+	countArgs []interface{}
+	querySQL  string
+	queryArgs []interface{}
+}
 
-	offset := (page - 1) * limit
-
-	filterSQL := ""
+func eventListFilterSQL(filter string) string {
 	switch filter {
 	case "active":
-		filterSQL = " AND e.status = 'active' AND (COALESCE(e.deadline, e.event_date) IS NULL OR COALESCE(e.deadline, e.event_date) > NOW())"
+		return " AND e.status = 'active' AND (COALESCE(e.deadline, e.event_date) IS NULL OR COALESCE(e.deadline, e.event_date) > NOW())"
 	case "past":
-		filterSQL = " AND (e.status IN ('completed', 'cancelled') OR (e.status = 'active' AND COALESCE(e.deadline, e.event_date) IS NOT NULL AND COALESCE(e.deadline, e.event_date) <= NOW()))"
+		return " AND (e.status IN ('completed', 'cancelled') OR (e.status = 'active' AND COALESCE(e.deadline, e.event_date) IS NOT NULL AND COALESCE(e.deadline, e.event_date) <= NOW()))"
 	}
+	return ""
+}
+
+// buildEventListQuery is pure so placeholder numbering and argument order can be
+// unit-tested without a database.
+func buildEventListQuery(filterStatus, filter string, userID uuid.UUID, participating bool, limit, offset int) eventListQuery {
+	filterSQL := eventListFilterSQL(filter)
 
 	if participating {
 		args := []interface{}{userID}
@@ -82,51 +89,61 @@ func (r *EventRepo) List(filterStatus, filter string, userID uuid.UUID, particip
 		}
 		where += filterSQL
 
-		countSQL := `SELECT COUNT(DISTINCT e.id) FROM events e
-			INNER JOIN event_participants ep ON e.id = ep.event_id` + where
-		if err = r.db.QueryRow(countSQL, args...).Scan(&total); err != nil {
-			return nil, 0, err
-		}
-
 		limitArg := len(args) + 1
 		offsetArg := len(args) + 2
 		queryArgs := append(append([]interface{}{}, args...), limit, offset)
-		querySQL := `SELECT DISTINCT e.id, e.creator_id, e.title, e.description, e.location, e.notes,
+		return eventListQuery{
+			countSQL: `SELECT COUNT(DISTINCT e.id) FROM events e
+			INNER JOIN event_participants ep ON e.id = ep.event_id` + where,
+			countArgs: args,
+			querySQL: `SELECT DISTINCT e.id, e.creator_id, e.title, e.description, e.location, e.notes,
 			 e.event_date, e.deadline, e.notification_timing, e.notified_at,
 			 e.status, e.link_only, e.created_at, e.updated_at
 			FROM events e
 			INNER JOIN event_participants ep ON e.id = ep.event_id` + where + `
 			ORDER BY e.deadline ASC NULLS LAST, e.created_at DESC
-			LIMIT $` + fmt.Sprintf("%d", limitArg) + ` OFFSET $` + fmt.Sprintf("%d", offsetArg)
-		rows, err = r.db.Query(querySQL, queryArgs...)
-	} else {
-		args := []interface{}{}
-		where := " WHERE 1=1"
-		if filter == "" && filterStatus != "" {
-			args = append(args, filterStatus)
-			where += fmt.Sprintf(" AND e.status = $%d", len(args))
+			LIMIT $` + fmt.Sprintf("%d", limitArg) + ` OFFSET $` + fmt.Sprintf("%d", offsetArg),
+			queryArgs: queryArgs,
 		}
-		where += filterSQL
+	}
 
-		args = append(args, userID)
-		where += fmt.Sprintf(" AND (e.link_only = FALSE OR e.creator_id = $%d)", len(args))
+	args := []interface{}{}
+	where := " WHERE 1=1"
+	if filter == "" && filterStatus != "" {
+		args = append(args, filterStatus)
+		where += fmt.Sprintf(" AND e.status = $%d", len(args))
+	}
+	where += filterSQL
 
-		countSQL := `SELECT COUNT(*) FROM events e` + where
-		if err = r.db.QueryRow(countSQL, args...).Scan(&total); err != nil {
-			return nil, 0, err
-		}
+	args = append(args, userID)
+	where += fmt.Sprintf(" AND (e.link_only = FALSE OR e.creator_id = $%d)", len(args))
 
-		limitArg := len(args) + 1
-		offsetArg := len(args) + 2
-		queryArgs := append(append([]interface{}{}, args...), limit, offset)
-		querySQL := `SELECT e.id, e.creator_id, e.title, e.description, e.location, e.notes,
+	limitArg := len(args) + 1
+	offsetArg := len(args) + 2
+	queryArgs := append(append([]interface{}{}, args...), limit, offset)
+	return eventListQuery{
+		countSQL:  `SELECT COUNT(*) FROM events e` + where,
+		countArgs: args,
+		querySQL: `SELECT e.id, e.creator_id, e.title, e.description, e.location, e.notes,
 			 e.event_date, e.deadline, e.notification_timing, e.notified_at,
 			 e.status, e.link_only, e.created_at, e.updated_at
 			FROM events e` + where + `
 			ORDER BY e.created_at DESC
-			LIMIT $` + fmt.Sprintf("%d", limitArg) + ` OFFSET $` + fmt.Sprintf("%d", offsetArg)
-		rows, err = r.db.Query(querySQL, queryArgs...)
+			LIMIT $` + fmt.Sprintf("%d", limitArg) + ` OFFSET $` + fmt.Sprintf("%d", offsetArg),
+		queryArgs: queryArgs,
 	}
+}
+
+func (r *EventRepo) List(filterStatus, filter string, userID uuid.UUID, participating bool, page, limit int) ([]model.Event, int, error) {
+	offset := (page - 1) * limit
+	q := buildEventListQuery(filterStatus, filter, userID, participating, limit, offset)
+
+	var total int
+	if err := r.db.QueryRow(q.countSQL, q.countArgs...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	rows, err := r.db.Query(q.querySQL, q.queryArgs...)
 	if err != nil {
 		return nil, 0, err
 	}
