@@ -122,8 +122,9 @@ func clientIP(r *http.Request, trustProxy bool) string {
 		if ip := resolveIP(r.Header.Get("CF-Connecting-IP")); ip != "" {
 			return ip
 		}
-		for _, part := range strings.Split(r.Header.Get("X-Forwarded-For"), ",") {
-			if ip := resolveIP(part); ip != "" {
+		parts := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			if ip := resolveIP(parts[i]); ip != "" {
 				return ip
 			}
 		}

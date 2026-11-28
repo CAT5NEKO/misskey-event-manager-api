@@ -8,6 +8,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
+const maxLimiters = 10000
+
 type RateLimiter struct {
 	general map[string]*rate.Limiter
 	admin   map[string]*rate.Limiter
@@ -29,10 +31,28 @@ func (rl *RateLimiter) getLimiter(key string) *rate.Limiter {
 
 	limiter, exists := rl.general[key]
 	if !exists {
+		evictLimiters(rl.general)
 		limiter = rate.NewLimiter(rate.Limit(10), 50)
 		rl.general[key] = limiter
 	}
 	return limiter
+}
+
+func evictLimiters(m map[string]*rate.Limiter) {
+	if len(m) < maxLimiters {
+		return
+	}
+	for key, limiter := range m {
+		if limiter.Tokens() >= float64(limiter.Burst()) {
+			delete(m, key)
+		}
+	}
+	if len(m) >= maxLimiters {
+		for key := range m {
+			delete(m, key)
+			break
+		}
+	}
 }
 
 func (rl *RateLimiter) getAdminLimiter(key string) *rate.Limiter {
@@ -41,6 +61,7 @@ func (rl *RateLimiter) getAdminLimiter(key string) *rate.Limiter {
 
 	limiter, exists := rl.admin[key]
 	if !exists {
+		evictLimiters(rl.admin)
 		limiter = rate.NewLimiter(rate.Limit(5), 30)
 		rl.admin[key] = limiter
 	}
