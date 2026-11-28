@@ -82,8 +82,10 @@ func (r *UserRepo) UpdateLastLogin(userID uuid.UUID) error {
 }
 
 func (r *UserRepo) Deactivate(userID uuid.UUID) error {
+	// Keep the encrypted Misskey token so reactivation restores notifications.
+	// Access is still blocked because every auth/notification path checks is_active.
 	_, err := r.db.Exec(
-		`UPDATE users SET is_active = false, misskey_token = '', updated_at = NOW() WHERE id = $1`,
+		`UPDATE users SET is_active = false, updated_at = NOW() WHERE id = $1`,
 		userID,
 	)
 	return err
