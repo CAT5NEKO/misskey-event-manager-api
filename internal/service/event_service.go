@@ -334,6 +334,9 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 		event.NotificationTiming = normalized
 	}
 	if input.Status != nil {
+		if !validEventStatus(*input.Status) {
+			return nil, &ValidationError{Message: "ステータスが不正です"}
+		}
 		event.Status = *input.Status
 	}
 	if input.LinkOnly != nil {
@@ -396,11 +399,20 @@ func (s *EventService) Delete(eventID uuid.UUID, userID uuid.UUID, isAdmin bool,
 
 func (s *EventService) Join(eventID uuid.UUID, userID uuid.UUID, input model.JoinEventInput, ipAddress, userAgent string) (*model.Participant, error) {
 	event, err := s.eventRepo.FindByID(eventID)
-	if err != nil || event == nil {
-		return nil, fmt.Errorf("イベントが見つかりません")
+	if err != nil {
+		return nil, err
+	}
+	if event == nil {
+		return nil, ErrEventNotFound
 	}
 	if event.Status != model.EventStatusActive {
-		return nil, fmt.Errorf("このイベントは終了しています")
+		return nil, &ValidationError{Message: "このイベントは終了しています"}
+	}
+	if d := event.Deadline; d != nil && !d.After(time.Now()) {
+		return nil, &ValidationError{Message: "このイベントは終了しています"}
+	}
+	if input.Status != "" && !validParticipantStatus(input.Status) {
+		return nil, &ValidationError{Message: "参加ステータスが不正です"}
 	}
 
 	existing, err := s.participantRepo.FindByEventAndUser(eventID, userID)
@@ -408,12 +420,12 @@ func (s *EventService) Join(eventID uuid.UUID, userID uuid.UUID, input model.Joi
 		return nil, err
 	}
 
-	status := input.Status
-	if status == "" {
-		status = model.ParticipantStatusAttending
-	}
-
 	if existing != nil {
+		// An omitted status means "change nothing"; only the comment is updated.
+		status := existing.Status
+		if input.Status != "" {
+			status = input.Status
+		}
 		if err := s.participantRepo.UpdateStatus(existing.ID, status, input.Comment); err != nil {
 			return nil, err
 		}
@@ -423,6 +435,11 @@ func (s *EventService) Join(eventID uuid.UUID, userID uuid.UUID, input model.Joi
 		}
 		s.logAudit(userID, "participant.update", "event", &eventID, ipAddress, userAgent, nil)
 		return existing, nil
+	}
+
+	status := input.Status
+	if status == "" {
+		status = model.ParticipantStatusAttending
 	}
 
 	p := &model.Participant{
@@ -445,7 +462,7 @@ func (s *EventService) Leave(eventID uuid.UUID, userID uuid.UUID, ipAddress, use
 		return err
 	}
 	if existing == nil {
-		return fmt.Errorf("参加していません")
+		return &ValidationError{Message: "参加していません"}
 	}
 
 	s.logAudit(userID, "participant.leave", "event", &eventID, ipAddress, userAgent, nil)

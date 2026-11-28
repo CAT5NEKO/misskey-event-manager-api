@@ -102,7 +102,8 @@ func (h *EventHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	event, err := h.eventService.Create(input, userID, ipAddress, userAgent)
 	if err != nil {
-		if strings.HasPrefix(err.Error(), "イベント数の上限に達しています") {
+		var ve *service.ValidationError
+		if errors.As(err, &ve) || strings.HasPrefix(err.Error(), "イベント数の上限に達しています") {
 			respondError(w, http.StatusBadRequest, err.Error())
 		} else {
 			respondError(w, http.StatusInternalServerError, err.Error())
@@ -189,14 +190,17 @@ func (h *EventHandler) Join(w http.ResponseWriter, r *http.Request) {
 	userID, _ := middleware.GetUserID(r)
 
 	var input model.JoinEventInput
-	json.NewDecoder(r.Body).Decode(&input)
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		respondError(w, http.StatusBadRequest, "リクエスト形式が不正です")
+		return
+	}
 
 	ipAddress := middleware.GetIPAddress(r)
 	userAgent := r.UserAgent()
 
 	p, err := h.eventService.Join(eventID, userID, input, ipAddress, userAgent)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		handleEventError(w, err)
 		return
 	}
 
@@ -215,7 +219,7 @@ func (h *EventHandler) Leave(w http.ResponseWriter, r *http.Request) {
 	userAgent := r.UserAgent()
 
 	if err := h.eventService.Leave(eventID, userID, ipAddress, userAgent); err != nil {
-		respondError(w, http.StatusNotFound, err.Error())
+		handleEventError(w, err)
 		return
 	}
 
