@@ -158,11 +158,12 @@ func TestRemapNotified(t *testing.T) {
 	zero := time.Time{}
 
 	cases := []struct {
-		name        string
-		oldTiming   []int
-		oldNotified model.TimeArray
-		newTiming   []int
-		want        model.TimeArray
+		name            string
+		oldTiming       []int
+		oldNotified     model.TimeArray
+		newTiming       []int
+		want            model.TimeArray
+		wantNonNilEmpty bool
 	}{
 		{
 			name:        "reorder preserves markers per value",
@@ -200,16 +201,20 @@ func TestRemapNotified(t *testing.T) {
 			want:        model.TimeArray{t1, zero},
 		},
 		{
-			name:        "empty new timing yields empty output",
-			oldTiming:   []int{60},
-			oldNotified: model.TimeArray{t1},
-			newTiming:   []int{},
-			want:        model.TimeArray{},
+			name:            "empty new timing yields empty output",
+			oldTiming:       []int{60},
+			oldNotified:     model.TimeArray{t1},
+			newTiming:       []int{},
+			want:            model.TimeArray{},
+			wantNonNilEmpty: true,
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got := remapNotified(c.oldTiming, c.oldNotified, c.newTiming)
+			if c.wantNonNilEmpty && got == nil {
+				t.Fatalf("got nil, want non-nil empty slice")
+			}
 			if len(got) != len(c.newTiming) {
 				t.Fatalf("length = %d, want %d", len(got), len(c.newTiming))
 			}

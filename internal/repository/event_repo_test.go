@@ -1,9 +1,9 @@
 package repository
 
 import (
+	"reflect"
 	"regexp"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -207,24 +207,34 @@ func TestBuildEventListQuery_ParticipatingStatusPlaceholder(t *testing.T) {
 // status argument is intentionally ignored.
 func TestBuildEventListQuery_FilterStatusOnlyWithoutFilter(t *testing.T) {
 	userID := testUserID()
+	statusPlaceholderRe := regexp.MustCompile(`e\.status = \$`)
 	for _, c := range allEventListCases() {
 		c := c
 		t.Run(c.name(), func(t *testing.T) {
 			q := buildEventListQuery(c.filterStatus, c.filter, userID, c.participating, 10, 0)
 
-			hasStatus := c.filterStatus != "" && argsContain(q.countArgs, c.filterStatus)
-			if c.filter == "" {
-				if c.filterStatus != "" && !hasStatus {
-					t.Errorf("filter empty: expected status %q in countArgs %v", c.filterStatus, q.countArgs)
-				}
-				if c.filterStatus == "" && len(q.countArgs) > 2 {
-					t.Errorf("filter empty with no status: unexpected extra args %v", q.countArgs)
-				}
-				return
+			var want []interface{}
+			switch {
+			case c.participating && c.filter == "" && c.filterStatus != "":
+				want = []interface{}{userID, c.filterStatus}
+			case c.participating:
+				want = []interface{}{userID}
+			case c.filter == "" && c.filterStatus != "":
+				want = []interface{}{c.filterStatus, userID}
+			default:
+				want = []interface{}{userID}
+			}
+			if !reflect.DeepEqual(q.countArgs, want) {
+				t.Fatalf("countArgs=%v, want %v", q.countArgs, want)
 			}
 
-			if hasStatus {
-				t.Errorf("filter %q: status %q must be ignored, but found in countArgs %v", c.filter, c.filterStatus, q.countArgs)
+			if c.filter == "active" || c.filter == "past" {
+				if c.filterStatus != "" && argsContain(q.countArgs, c.filterStatus) {
+					t.Errorf("filter %q: status %q must be ignored, but found in countArgs %v", c.filter, c.filterStatus, q.countArgs)
+				}
+				if statusPlaceholderRe.MatchString(q.countSQL) {
+					t.Errorf("filter %q: status placeholder must not appear in countSQL: %s", c.filter, q.countSQL)
+				}
 			}
 		})
 	}
@@ -232,22 +242,12 @@ func TestBuildEventListQuery_FilterStatusOnlyWithoutFilter(t *testing.T) {
 
 // TestEventListFilterSQL verifies requirement 5: the textual filter fragments.
 func TestEventListFilterSQL(t *testing.T) {
-	active := eventListFilterSQL("active")
-	if !contains(active, "status = 'active'") {
-		t.Errorf("active filter missing status predicate: %s", active)
+	if got, want := eventListFilterSQL("active"), " AND e.status = 'active' AND (COALESCE(e.deadline, e.event_date) IS NULL OR COALESCE(e.deadline, e.event_date) > NOW())"; got != want {
+		t.Errorf("active filter = %q, want %q", got, want)
 	}
-	if !contains(active, "COALESCE(e.deadline, e.event_date)") {
-		t.Errorf("active filter missing COALESCE(deadline,event_date): %s", active)
+	if got, want := eventListFilterSQL("past"), " AND (e.status IN ('completed', 'cancelled') OR (e.status = 'active' AND COALESCE(e.deadline, e.event_date) IS NOT NULL AND COALESCE(e.deadline, e.event_date) <= NOW()))"; got != want {
+		t.Errorf("past filter = %q, want %q", got, want)
 	}
-
-	past := eventListFilterSQL("past")
-	if !contains(past, "completed") {
-		t.Errorf("past filter missing completed: %s", past)
-	}
-	if !contains(past, "cancelled") {
-		t.Errorf("past filter missing cancelled: %s", past)
-	}
-
 	if got := eventListFilterSQL("unknown"); got != "" {
 		t.Errorf("unknown filter = %q, want empty string", got)
 	}
@@ -294,8 +294,4 @@ func TestBuildEventListQuery_LimitOffsetPlaceholders(t *testing.T) {
 			}
 		})
 	}
-}
-
-func contains(haystack, needle string) bool {
-	return strings.Contains(haystack, needle)
 }

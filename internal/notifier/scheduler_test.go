@@ -166,7 +166,6 @@ func TestNextNotifyDelayZeroTiming(t *testing.T) {
 
 func TestNextNotifyDelayNegativeTiming(t *testing.T) {
 	now := time.Date(2026, 8, 10, 12, 0, 0, 0, time.UTC)
-	interval := 60 * time.Second
 
 	mkEvent := func(deadline time.Time, timing int) model.Event {
 		return model.Event{
@@ -176,12 +175,18 @@ func TestNextNotifyDelayNegativeTiming(t *testing.T) {
 		}
 	}
 
-	t.Run("notifyAt is after deadline and future", func(t *testing.T) {
-		// deadline now+10m, timing -5m -> notifyAt now+15m (> deadline).
-		// Farther than interval -> capped.
-		events := []model.Event{mkEvent(now.Add(10*time.Minute), -5)}
-		if got := nextNotifyDelay(events, interval, now); got != interval {
-			t.Errorf("got %v, want capped interval %v", got, interval)
+	t.Run("negative timing shifts wake later inside interval", func(t *testing.T) {
+		// deadline now+2m, timing -1m -> notifyAt now+3m, inside interval -> exact 3m.
+		longInterval := 5 * time.Minute
+		neg := []model.Event{mkEvent(now.Add(2*time.Minute), -1)}
+		if got := nextNotifyDelay(neg, longInterval, now); got != 3*time.Minute {
+			t.Errorf("negative timing: got %v, want %v", got, 3*time.Minute)
+		}
+
+		// Same deadline with timing 0 -> notifyAt now+2m, proving negative shifts later.
+		zero := []model.Event{mkEvent(now.Add(2*time.Minute), 0)}
+		if got := nextNotifyDelay(zero, longInterval, now); got != 2*time.Minute {
+			t.Errorf("zero timing: got %v, want %v", got, 2*time.Minute)
 		}
 	})
 
