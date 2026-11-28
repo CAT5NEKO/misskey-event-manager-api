@@ -187,6 +187,8 @@ func main() {
 			r.Post("/events/{id}/join", eventHandler.Join)
 			r.Delete("/events/{id}/join", eventHandler.Leave)
 			r.Put("/events/{id}/join", eventHandler.Join)
+			r.Put("/events/{id}/availability", eventHandler.SaveAvailability)
+			r.Post("/events/{id}/finalize", eventHandler.Finalize)
 
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.AdminOnly)

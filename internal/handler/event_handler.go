@@ -226,6 +226,65 @@ func (h *EventHandler) Leave(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]string{"message": "left event"})
 }
 
+func (h *EventHandler) SaveAvailability(w http.ResponseWriter, r *http.Request) {
+	eventID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		respondError(w, http.StatusBadRequest, "イベントIDが不正です")
+		return
+	}
+
+	userID, _ := middleware.GetUserID(r)
+
+	var input struct {
+		Marks []string `json:"marks"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		respondError(w, http.StatusBadRequest, "リクエスト形式が不正です")
+		return
+	}
+
+	ipAddress := middleware.GetIPAddress(r)
+	userAgent := r.UserAgent()
+
+	a, err := h.eventService.SaveAvailability(eventID, userID, input.Marks, ipAddress, userAgent)
+	if err != nil {
+		handleEventError(w, err)
+		return
+	}
+
+	respondJSON(w, http.StatusOK, a)
+}
+
+func (h *EventHandler) Finalize(w http.ResponseWriter, r *http.Request) {
+	eventID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		respondError(w, http.StatusBadRequest, "イベントIDが不正です")
+		return
+	}
+
+	userID, _ := middleware.GetUserID(r)
+	isAdmin := middleware.IsAdmin(r)
+
+	var input struct {
+		Date string `json:"date"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		respondError(w, http.StatusBadRequest, "リクエスト形式が不正です")
+		return
+	}
+
+	ipAddress := middleware.GetIPAddress(r)
+	userAgent := r.UserAgent()
+
+	event, err := h.eventService.Finalize(eventID, input.Date, userID, isAdmin, ipAddress, userAgent)
+	if err != nil {
+		handleEventError(w, err)
+		return
+	}
+
+	respondJSON(w, http.StatusOK, event)
+}
+
 var ogpTemplate = template.Must(template.New("ogp").Parse(`<!DOCTYPE html>
 <html lang="ja">
 <head>
