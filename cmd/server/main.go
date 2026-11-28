@@ -112,7 +112,6 @@ func main() {
 
 	r := chi.NewRouter()
 	r.Use(chimw.RequestID)
-	r.Use(chimw.RealIP)
 	r.Use(middleware.Recovery)
 	r.Use(middleware.Logger)
 	r.Use(middleware.BodyLimit(1 << 20))
