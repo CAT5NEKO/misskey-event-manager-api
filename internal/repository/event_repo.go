@@ -26,11 +26,12 @@ func (r *EventRepo) Create(event *model.Event) error {
 	}
 
 	return r.db.QueryRow(
-		`INSERT INTO events (creator_id, title, description, location, notes, event_date, deadline, notification_timing, status, link_only)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		`INSERT INTO events (creator_id, title, description, location, notes, event_date, deadline, notification_timing, status, link_only, schedule_mode, candidate_dates)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 		RETURNING id, created_at, updated_at`,
 		event.CreatorID, event.Title, event.Description, event.Location, event.Notes,
 		event.EventDate, event.Deadline, pq.Array(notifTiming), event.Status, event.LinkOnly,
+		event.ScheduleMode, event.CandidateDates,
 	).Scan(&event.ID, &event.CreatedAt, &event.UpdatedAt)
 }
 
@@ -40,11 +41,14 @@ func (r *EventRepo) FindByID(id uuid.UUID) (*model.Event, error) {
 
 	err := r.db.QueryRow(
 		`SELECT id, creator_id, title, description, location, notes, event_date, deadline,
-		 notification_timing, notified_at, status, link_only, created_at, updated_at
+		 notification_timing, notified_at, status, link_only, schedule_mode, candidate_dates,
+		 finalized_at, decision_notified_at, finalize_notified_at, created_at, updated_at
 		FROM events WHERE id = $1`, id,
 	).Scan(&event.ID, &event.CreatorID, &event.Title, &event.Description, &event.Location,
 		&event.Notes, &event.EventDate, &event.Deadline, pq.Array(&notifTiming),
-		&event.NotifiedAt, &event.Status, &event.LinkOnly, &event.CreatedAt, &event.UpdatedAt)
+		&event.NotifiedAt, &event.Status, &event.LinkOnly, &event.ScheduleMode,
+		&event.CandidateDates, &event.FinalizedAt, &event.DecisionNotifiedAt,
+		&event.FinalizeNotifiedAt, &event.CreatedAt, &event.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -65,12 +69,20 @@ type eventListQuery struct {
 	queryArgs []interface{}
 }
 
+const eventEffectiveExpiry = `CASE WHEN schedule_mode = 'ambiguous' AND finalized_at IS NULL THEN NULL
+		WHEN schedule_mode = 'ambiguous' AND finalized_at IS NOT NULL THEN event_date
+		ELSE COALESCE(deadline, event_date) END`
+
+const eventEffectiveExpiryAliased = `CASE WHEN e.schedule_mode = 'ambiguous' AND e.finalized_at IS NULL THEN NULL
+		WHEN e.schedule_mode = 'ambiguous' AND e.finalized_at IS NOT NULL THEN e.event_date
+		ELSE COALESCE(e.deadline, e.event_date) END`
+
 func eventListFilterSQL(filter string) string {
 	switch filter {
 	case "active":
-		return " AND e.status = 'active' AND (COALESCE(e.deadline, e.event_date) IS NULL OR COALESCE(e.deadline, e.event_date) > NOW())"
+		return " AND e.status = 'active' AND (" + eventEffectiveExpiryAliased + " IS NULL OR " + eventEffectiveExpiryAliased + " > NOW())"
 	case "past":
-		return " AND (e.status IN ('completed', 'cancelled') OR (e.status = 'active' AND COALESCE(e.deadline, e.event_date) IS NOT NULL AND COALESCE(e.deadline, e.event_date) <= NOW()))"
+		return " AND (e.status IN ('completed', 'cancelled') OR (e.status = 'active' AND " + eventEffectiveExpiryAliased + " IS NOT NULL AND " + eventEffectiveExpiryAliased + " <= NOW()))"
 	}
 	return ""
 }
@@ -96,7 +108,8 @@ func buildEventListQuery(filterStatus, filter string, userID uuid.UUID, particip
 			countArgs: args,
 			querySQL: `SELECT DISTINCT e.id, e.creator_id, e.title, e.description, e.location, e.notes,
 			 e.event_date, e.deadline, e.notification_timing, e.notified_at,
-			 e.status, e.link_only, e.created_at, e.updated_at
+			 e.status, e.link_only, e.schedule_mode, e.candidate_dates,
+			 e.finalized_at, e.decision_notified_at, e.finalize_notified_at, e.created_at, e.updated_at
 			FROM events e
 			INNER JOIN event_participants ep ON e.id = ep.event_id` + where + `
 			ORDER BY e.deadline ASC NULLS LAST, e.created_at DESC
@@ -124,7 +137,8 @@ func buildEventListQuery(filterStatus, filter string, userID uuid.UUID, particip
 		countArgs: args,
 		querySQL: `SELECT e.id, e.creator_id, e.title, e.description, e.location, e.notes,
 			 e.event_date, e.deadline, e.notification_timing, e.notified_at,
-			 e.status, e.link_only, e.created_at, e.updated_at
+			 e.status, e.link_only, e.schedule_mode, e.candidate_dates,
+			 e.finalized_at, e.decision_notified_at, e.finalize_notified_at, e.created_at, e.updated_at
 			FROM events e` + where + `
 			ORDER BY e.created_at DESC
 			LIMIT $` + fmt.Sprintf("%d", limitArg) + ` OFFSET $` + fmt.Sprintf("%d", offsetArg),
@@ -153,7 +167,8 @@ func (r *EventRepo) List(filterStatus, filter string, userID uuid.UUID, particip
 		var nt []int64
 		if err := rows.Scan(&e.ID, &e.CreatorID, &e.Title, &e.Description, &e.Location,
 			&e.Notes, &e.EventDate, &e.Deadline, pq.Array(&nt), &e.NotifiedAt,
-			&e.Status, &e.LinkOnly, &e.CreatedAt, &e.UpdatedAt); err != nil {
+			&e.Status, &e.LinkOnly, &e.ScheduleMode, &e.CandidateDates, &e.FinalizedAt,
+			&e.DecisionNotifiedAt, &e.FinalizeNotifiedAt, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			return nil, 0, err
 		}
 		e.NotificationTiming = make([]int, 0, len(nt))
@@ -179,7 +194,8 @@ func (r *EventRepo) ListAll(page, limit int) ([]model.Event, int, error) {
 	rows, err := r.db.Query(
 		`SELECT id, creator_id, title, description, location, notes,
 		 event_date, deadline, notification_timing, notified_at,
-		 status, link_only, created_at, updated_at
+		 status, link_only, schedule_mode, candidate_dates,
+		 finalized_at, decision_notified_at, finalize_notified_at, created_at, updated_at
 		FROM events ORDER BY created_at DESC LIMIT $1 OFFSET $2`,
 		limit, offset,
 	)
@@ -194,7 +210,8 @@ func (r *EventRepo) ListAll(page, limit int) ([]model.Event, int, error) {
 		var nt []int64
 		if err := rows.Scan(&e.ID, &e.CreatorID, &e.Title, &e.Description, &e.Location,
 			&e.Notes, &e.EventDate, &e.Deadline, pq.Array(&nt), &e.NotifiedAt,
-			&e.Status, &e.LinkOnly, &e.CreatedAt, &e.UpdatedAt); err != nil {
+			&e.Status, &e.LinkOnly, &e.ScheduleMode, &e.CandidateDates, &e.FinalizedAt,
+			&e.DecisionNotifiedAt, &e.FinalizeNotifiedAt, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			return nil, 0, err
 		}
 		e.NotificationTiming = make([]int, 0, len(nt))
@@ -302,7 +319,7 @@ func (r *EventRepo) FindEventsNeedingNotification() ([]model.Event, error) {
 func (r *EventRepo) MarkExpired() (int64, error) {
 	res, err := r.db.Exec(
 		`UPDATE events SET status='completed', updated_at=NOW()
-		 WHERE status='active' AND COALESCE(deadline, event_date) IS NOT NULL AND COALESCE(deadline, event_date) <= NOW()`,
+		 WHERE status='active' AND ` + eventEffectiveExpiry + ` IS NOT NULL AND ` + eventEffectiveExpiry + ` <= NOW()`,
 	)
 	if err != nil {
 		return 0, err
@@ -313,10 +330,117 @@ func (r *EventRepo) MarkExpired() (int64, error) {
 func (r *EventRepo) CountActiveByUser(userID uuid.UUID) (int, error) {
 	var count int
 	err := r.db.QueryRow(
-		`SELECT COUNT(*) FROM events WHERE creator_id = $1 AND status = 'active' AND (COALESCE(deadline, event_date) IS NULL OR COALESCE(deadline, event_date) > NOW())`,
+		`SELECT COUNT(*) FROM events WHERE creator_id = $1 AND status = 'active' AND (`+eventEffectiveExpiry+` IS NULL OR `+eventEffectiveExpiry+` > NOW())`,
 		userID,
 	).Scan(&count)
 	return count, err
+}
+
+func (r *EventRepo) FindEventsNeedingDecisionNotification() ([]model.Event, error) {
+	rows, err := r.db.Query(
+		`SELECT id, creator_id, title, description, location, notes,
+		 event_date, deadline, notification_timing, notified_at, status, link_only, schedule_mode, candidate_dates,
+		 finalized_at, decision_notified_at, finalize_notified_at, created_at, updated_at
+		FROM events WHERE status = 'active' AND schedule_mode = 'ambiguous'
+		AND finalized_at IS NULL AND deadline IS NOT NULL AND deadline <= NOW() AND decision_notified_at IS NULL`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	events := []model.Event{}
+	for rows.Next() {
+		var e model.Event
+		var nt []int64
+		if err := rows.Scan(&e.ID, &e.CreatorID, &e.Title, &e.Description, &e.Location,
+			&e.Notes, &e.EventDate, &e.Deadline, pq.Array(&nt), &e.NotifiedAt,
+			&e.Status, &e.LinkOnly, &e.ScheduleMode, &e.CandidateDates, &e.FinalizedAt,
+			&e.DecisionNotifiedAt, &e.FinalizeNotifiedAt, &e.CreatedAt, &e.UpdatedAt); err != nil {
+			return nil, err
+		}
+		e.NotificationTiming = make([]int, 0, len(nt))
+		for _, n := range nt {
+			e.NotificationTiming = append(e.NotificationTiming, int(n))
+		}
+		events = append(events, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+func (r *EventRepo) FindEventsNeedingFinalizeNotification() ([]model.Event, error) {
+	rows, err := r.db.Query(
+		`SELECT id, creator_id, title, description, location, notes,
+		 event_date, deadline, notification_timing, notified_at, status, link_only, schedule_mode, candidate_dates,
+		 finalized_at, decision_notified_at, finalize_notified_at, created_at, updated_at
+		FROM events WHERE schedule_mode = 'ambiguous' AND finalized_at IS NOT NULL AND finalize_notified_at IS NULL`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	events := []model.Event{}
+	for rows.Next() {
+		var e model.Event
+		var nt []int64
+		if err := rows.Scan(&e.ID, &e.CreatorID, &e.Title, &e.Description, &e.Location,
+			&e.Notes, &e.EventDate, &e.Deadline, pq.Array(&nt), &e.NotifiedAt,
+			&e.Status, &e.LinkOnly, &e.ScheduleMode, &e.CandidateDates, &e.FinalizedAt,
+			&e.DecisionNotifiedAt, &e.FinalizeNotifiedAt, &e.CreatedAt, &e.UpdatedAt); err != nil {
+			return nil, err
+		}
+		e.NotificationTiming = make([]int, 0, len(nt))
+		for _, n := range nt {
+			e.NotificationTiming = append(e.NotificationTiming, int(n))
+		}
+		events = append(events, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+func (r *EventRepo) FinalizeTx(eventID uuid.UUID, eventDate time.Time, marksIndex int, creatorID uuid.UUID) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(
+		`UPDATE event_participants ep
+		SET status = CASE WHEN av.marks[$1] = 'o' THEN 'attending' ELSE 'declined' END, updated_at = NOW()
+		FROM event_availability av
+		WHERE av.event_id = ep.event_id AND av.user_id = ep.user_id
+		AND ep.event_id = $2 AND ep.user_id <> $3`,
+		marksIndex, eventID, creatorID,
+	); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(
+		`UPDATE events SET event_date = $1, finalized_at = NOW(), updated_at = NOW() WHERE id = $2`,
+		eventDate, eventID,
+	); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+func (r *EventRepo) SetDecisionNotifiedAt(eventID uuid.UUID, t time.Time) error {
+	_, err := r.db.Exec(`UPDATE events SET decision_notified_at = $1 WHERE id = $2`, t, eventID)
+	return err
+}
+
+func (r *EventRepo) SetFinalizeNotifiedAt(eventID uuid.UUID, t time.Time) error {
+	_, err := r.db.Exec(`UPDATE events SET finalize_notified_at = $1 WHERE id = $2`, t, eventID)
+	return err
 }
 
 func scanParticipants(rows *sql.Rows) ([]model.Participant, error) {

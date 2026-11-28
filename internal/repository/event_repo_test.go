@@ -229,11 +229,13 @@ func TestBuildEventListQuery_FilterStatusOnlyWithoutFilter(t *testing.T) {
 }
 
 func TestEventListFilterSQL(t *testing.T) {
-	if got, want := eventListFilterSQL("active"), " AND e.status = 'active' AND (COALESCE(e.deadline, e.event_date) IS NULL OR COALESCE(e.deadline, e.event_date) > NOW())"; got != want {
-		t.Errorf("active filter = %q, want %q", got, want)
+	activeWant := " AND e.status = 'active' AND (" + eventEffectiveExpiryAliased + " IS NULL OR " + eventEffectiveExpiryAliased + " > NOW())"
+	if got := eventListFilterSQL("active"); got != activeWant {
+		t.Errorf("active filter = %q, want %q", got, activeWant)
 	}
-	if got, want := eventListFilterSQL("past"), " AND (e.status IN ('completed', 'cancelled') OR (e.status = 'active' AND COALESCE(e.deadline, e.event_date) IS NOT NULL AND COALESCE(e.deadline, e.event_date) <= NOW()))"; got != want {
-		t.Errorf("past filter = %q, want %q", got, want)
+	pastWant := " AND (e.status IN ('completed', 'cancelled') OR (e.status = 'active' AND " + eventEffectiveExpiryAliased + " IS NOT NULL AND " + eventEffectiveExpiryAliased + " <= NOW()))"
+	if got := eventListFilterSQL("past"); got != pastWant {
+		t.Errorf("past filter = %q, want %q", got, pastWant)
 	}
 	if got := eventListFilterSQL("unknown"); got != "" {
 		t.Errorf("unknown filter = %q, want empty string", got)
