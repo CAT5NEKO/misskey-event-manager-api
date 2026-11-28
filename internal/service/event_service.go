@@ -161,7 +161,7 @@ func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID,
 		return nil, &ValidationError{Message: "スケジュールモードが不正です"}
 	}
 
-	var candidateDates []string
+	candidateDates := []string{}
 	var creatorMarks []string
 	if scheduleMode == model.EventScheduleModeAmbiguous {
 		dates, err := normalizeCandidateDates(input.CandidateDates)

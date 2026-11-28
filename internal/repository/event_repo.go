@@ -25,6 +25,10 @@ func (r *EventRepo) Create(event *model.Event) error {
 		notifTiming = append(notifTiming, int64(n))
 	}
 
+	if event.CandidateDates == nil {
+		event.CandidateDates = pq.StringArray{}
+	}
+
 	return r.db.QueryRow(
 		`INSERT INTO events (creator_id, title, description, location, notes, event_date, deadline, notification_timing, status, link_only, schedule_mode, candidate_dates)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
