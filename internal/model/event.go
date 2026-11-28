@@ -5,26 +5,43 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 type Event struct {
-	ID                 uuid.UUID     `json:"id"`
-	CreatorID          uuid.UUID     `json:"creator_id"`
-	Title              string        `json:"title"`
-	Description        *string       `json:"description"`
-	Location           *string       `json:"location"`
-	Notes              *string       `json:"notes"`
-	EventDate          *time.Time    `json:"event_date"`
-	Deadline           *time.Time    `json:"deadline"`
-	NotificationTiming []int         `json:"notification_timing"`
-	NotifiedAt         TimeArray     `json:"-"`
-	Status             string        `json:"status"`
-	LinkOnly           bool          `json:"link_only"`
-	CreatedAt          time.Time     `json:"created_at"`
-	UpdatedAt          time.Time     `json:"updated_at"`
-	Creator            *User         `json:"creator,omitempty"`
-	Participants       []Participant `json:"participants,omitempty"`
-	CurrentUserStatus  *string       `json:"current_user_status,omitempty"`
+	ID                 uuid.UUID      `json:"id"`
+	CreatorID          uuid.UUID      `json:"creator_id"`
+	Title              string         `json:"title"`
+	Description        *string        `json:"description"`
+	Location           *string        `json:"location"`
+	Notes              *string        `json:"notes"`
+	EventDate          *time.Time     `json:"event_date"`
+	Deadline           *time.Time     `json:"deadline"`
+	NotificationTiming []int          `json:"notification_timing"`
+	NotifiedAt         TimeArray      `json:"-"`
+	Status             string         `json:"status"`
+	LinkOnly           bool           `json:"link_only"`
+	ScheduleMode       string         `json:"schedule_mode"`
+	CandidateDates     pq.StringArray `json:"candidate_dates"`
+	FinalizedAt        *time.Time     `json:"finalized_at"`
+	DecisionNotifiedAt *time.Time     `json:"-"`
+	FinalizeNotifiedAt *time.Time     `json:"-"`
+	CreatedAt          time.Time      `json:"created_at"`
+	UpdatedAt          time.Time      `json:"updated_at"`
+	Creator            *User          `json:"creator,omitempty"`
+	Participants       []Participant  `json:"participants,omitempty"`
+	Availability       []Availability `json:"availability,omitempty"`
+	BestDates          []string       `json:"best_dates,omitempty"`
+	CurrentUserStatus  *string        `json:"current_user_status,omitempty"`
+}
+
+type Availability struct {
+	ID        uuid.UUID      `json:"id"`
+	EventID   uuid.UUID      `json:"event_id"`
+	UserID    uuid.UUID      `json:"user_id"`
+	Marks     pq.StringArray `json:"marks"`
+	CreatedAt time.Time      `json:"created_at"`
+	UpdatedAt time.Time      `json:"updated_at"`
 }
 
 type Participant struct {
@@ -47,6 +64,9 @@ type CreateEventInput struct {
 	Deadline           *time.Time `json:"deadline"`
 	NotificationTiming []int      `json:"notification_timing"`
 	LinkOnly           *bool      `json:"link_only"`
+	ScheduleMode       string     `json:"schedule_mode"`
+	CandidateDates     []string   `json:"candidate_dates"`
+	Marks              []string   `json:"marks"`
 
 	present map[string]bool
 }
