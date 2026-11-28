@@ -8,36 +8,40 @@ import (
 )
 
 type Config struct {
-	DatabaseURL          string
-	JWTSecret            string
-	JWTRefreshSecret     string
-	EncryptionKey        string
-	AllowedOrigins       []string
-	AllowedInstances     []string
-	NotificationInterval int
-	Port                 string
-	LogLevel             string
-	HostResolveMap       map[string]string
-	PublicURL            string
-	TrustProxy           bool
+	DatabaseURL           string
+	JWTSecret             string
+	JWTRefreshSecret      string
+	EncryptionKey         string
+	AllowedOrigins        []string
+	AllowedInstances      []string
+	NotificationInterval  int
+	Port                  string
+	LogLevel              string
+	HostResolveMap        map[string]string
+	PublicURL             string
+	TrustProxy            bool
+	DevMode               bool
+	BlockPrivateInstances bool
 }
 
 func Load() *Config {
 	loadDotEnv()
 
 	cfg := &Config{
-		DatabaseURL:          requireEnv("DATABASE_URL", "postgres://user:pass@localhost:5432/db?sslmode=disable"),
-		JWTSecret:            requireEnv("JWT_SECRET", ""),
-		JWTRefreshSecret:     requireEnv("JWT_REFRESH_SECRET", ""),
-		EncryptionKey:        requireEnv("ENCRYPTION_KEY", ""),
-		AllowedOrigins:       parseList(getEnv("ALLOWED_ORIGINS", "*")),
-		AllowedInstances:     parseList(getEnv("ALLOWED_INSTANCES", "")),
-		NotificationInterval: getEnvInt("NOTIFICATION_INTERVAL", 60),
-		Port:                 getEnv("PORT", "8080"),
-		LogLevel:             getEnv("LOG_LEVEL", "info"),
-		HostResolveMap:       parseHostMap(getEnv("HOST_RESOLVE_MAP", "")),
-		PublicURL:            strings.TrimRight(getEnv("PUBLIC_URL", ""), "/"),
-		TrustProxy:           getEnvBool("TRUST_PROXY", false),
+		DatabaseURL:           requireEnv("DATABASE_URL", "postgres://user:pass@localhost:5432/db?sslmode=disable"),
+		JWTSecret:             requireEnv("JWT_SECRET", ""),
+		JWTRefreshSecret:      requireEnv("JWT_REFRESH_SECRET", ""),
+		EncryptionKey:         requireEnv("ENCRYPTION_KEY", ""),
+		AllowedOrigins:        parseList(getEnv("ALLOWED_ORIGINS", "*")),
+		AllowedInstances:      parseList(getEnv("ALLOWED_INSTANCES", "")),
+		NotificationInterval:  getEnvInt("NOTIFICATION_INTERVAL", 60),
+		Port:                  getEnv("PORT", "8080"),
+		LogLevel:              getEnv("LOG_LEVEL", "info"),
+		HostResolveMap:        parseHostMap(getEnv("HOST_RESOLVE_MAP", "")),
+		PublicURL:             strings.TrimRight(getEnv("PUBLIC_URL", ""), "/"),
+		TrustProxy:            getEnvBool("TRUST_PROXY", false),
+		DevMode:               getEnvBool("DEV_MODE", false),
+		BlockPrivateInstances: getEnvBool("BLOCK_PRIVATE_INSTANCES", false),
 	}
 	return cfg
 }
@@ -62,7 +66,7 @@ func (c *Config) Validate() error {
 }
 
 func (c *Config) IsDev() bool {
-	return c.LogLevel == "debug"
+	return c.DevMode
 }
 
 func (c *Config) IsInstanceAllowed(host string) bool {

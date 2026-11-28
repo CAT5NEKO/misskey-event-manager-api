@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"miSchedule/internal/config"
@@ -109,22 +112,67 @@ func (m *MiAuthClient) GetToken(session *model.MiAuthSession) (*model.MiAuthChec
 	}
 
 	checkURL := fmt.Sprintf("%s/api/miauth/%s/check", m.resolveHost(session.Host), session.ID)
+	origin, err := url.Parse(checkURL)
+	if err != nil {
+		return nil, err
+	}
+	if origin.Scheme != "https" && !m.cfg.IsDev() {
+		return nil, fmt.Errorf("HTTPS以外の接続は許可されていません")
+	}
+
 	req, err := http.NewRequest("POST", checkURL, bytes.NewReader([]byte("{}")))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return fmt.Errorf("リダイレクトが多すぎます")
+			}
+			if req.URL.Scheme != origin.Scheme || req.URL.Host != origin.Host {
+				return fmt.Errorf("許可されていないリダイレクト先です")
+			}
+			return nil
+		},
+	}
+
+	if m.cfg.BlockPrivateInstances {
+		dialer := &net.Dialer{
+			Timeout: 10 * time.Second,
+			Control: func(network, address string, c syscall.RawConn) error {
+				host, _, err := net.SplitHostPort(address)
+				if err != nil {
+					return err
+				}
+				ip := net.ParseIP(host)
+				if ip == nil {
+					return fmt.Errorf("接続先を解析できません")
+				}
+				if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+					return fmt.Errorf("プライベートアドレスへの接続は許可されていません")
+				}
+				return nil
+			},
+		}
+		client.Transport = &http.Transport{DialContext: dialer.DialContext}
+	}
+
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return nil, err
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("Misskeyインスタンスがエラーを返しました: %s", resp.Status)
 	}
 
 	var result model.MiAuthCheckResponse

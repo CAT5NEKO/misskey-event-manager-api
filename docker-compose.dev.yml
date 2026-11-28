@@ -34,6 +34,7 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:5173}
       NOTIFICATION_INTERVAL: "60"
       LOG_LEVEL: debug
+      DEV_MODE: "true"
       PORT: "8080"
       TZ: Asia/Tokyo
     depends_on:
