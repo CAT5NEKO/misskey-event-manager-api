@@ -278,6 +278,9 @@ func TestTimeArrayRoundTripPreservesValuesAndZeroPositions(t *testing.T) {
 			if len(got) != len(tc.in) {
 				t.Fatalf("len = %d, want %d", len(got), len(tc.in))
 			}
+			if len(tc.in) == 0 && got != nil {
+				t.Fatalf("got = %v, want nil", got)
+			}
 			for i := range tc.in {
 				if tc.in[i].IsZero() {
 					if !got[i].IsZero() {
@@ -297,46 +300,58 @@ func TestTimeArrayRoundTripPreservesValuesAndZeroPositions(t *testing.T) {
 	}
 }
 
-// Current behavior: on an unparseable element TimeArray.Scan does NOT return
-// an error; it appends a zero time so that positional alignment is preserved.
-// This test pins that behavior so a future change is caught.
-func TestTimeArrayScanParseFailureAppendsZeroWithoutError(t *testing.T) {
+func TestTimeArrayScanParseFailureReturnsError(t *testing.T) {
 	cases := []struct {
-		name     string
-		src      string
-		wantZero []bool
+		name string
+		src  string
 	}{
 		{
-			name:     "single invalid element",
-			src:      `{"not-a-time"}`,
-			wantZero: []bool{true},
+			name: "single invalid element",
+			src:  `{"not-a-time"}`,
 		},
 		{
-			name:     "invalid after valid",
-			src:      `{"2026-11-27 00:08:55.600006+09","not-a-time"}`,
-			wantZero: []bool{false, true},
-		},
-		{
-			name:     "empty element becomes zero",
-			src:      `{"2026-11-27 00:08:55.600006+09",,}`,
-			wantZero: []bool{false, true, true},
+			name: "invalid after valid",
+			src:  `{"2026-11-27 00:08:55.600006+09","not-a-time"}`,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var arr TimeArray
-			if err := arr.Scan([]byte(tc.src)); err != nil {
-				t.Fatalf("Scan returned error %v, want nil (current behavior)", err)
+			known := time.Date(2026, 11, 27, 0, 8, 55, 600006000, time.FixedZone("JST", 9*3600))
+			arr := TimeArray{known}
+			before := make(TimeArray, len(arr))
+			copy(before, arr)
+
+			err := arr.Scan([]byte(tc.src))
+			if err == nil {
+				t.Fatalf("Scan(%q) returned nil error, want error", tc.src)
 			}
-			if len(arr) != len(tc.wantZero) {
-				t.Fatalf("len = %d, want %d", len(arr), len(tc.wantZero))
+			if len(arr) != len(before) {
+				t.Fatalf("receiver len = %d, want unchanged %d", len(arr), len(before))
 			}
-			for i, wantZero := range tc.wantZero {
-				if got := arr[i].IsZero(); got != wantZero {
-					t.Errorf("arr[%d].IsZero() = %v, want %v", i, got, wantZero)
+			for i := range before {
+				if !arr[i].Equal(before[i]) {
+					t.Errorf("receiver[%d] = %s, want unchanged %s", i, arr[i], before[i])
 				}
 			}
 		})
+	}
+}
+
+func TestTimeArrayScanEmptyElementsBecomeZero(t *testing.T) {
+	src := `{"2026-11-27 00:08:55.600006+09",,}`
+
+	var arr TimeArray
+	if err := arr.Scan([]byte(src)); err != nil {
+		t.Fatalf("Scan(%q): %v", src, err)
+	}
+	if len(arr) != 3 {
+		t.Fatalf("len = %d, want 3", len(arr))
+	}
+	wantZero := []bool{false, true, true}
+	for i, want := range wantZero {
+		if got := arr[i].IsZero(); got != want {
+			t.Errorf("arr[%d].IsZero() = %v, want %v", i, got, want)
+		}
 	}
 }

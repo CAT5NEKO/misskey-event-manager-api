@@ -61,7 +61,10 @@ func (t *TimeArray) Scan(src interface{}) error {
 
 		p = strings.Trim(p, `"`)
 		parsed, ok := parseTimeArrayValue(p)
-		if !ok || parsed.Year() <= 1 {
+		if !ok {
+			return fmt.Errorf("TimeArray.Scan: cannot parse %q", p)
+		}
+		if parsed.Year() <= 1 {
 			times = append(times, time.Time{})
 			continue
 		}
