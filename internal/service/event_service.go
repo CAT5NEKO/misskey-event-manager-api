@@ -174,7 +174,7 @@ func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID,
 		if input.Deadline == nil {
 			return nil, &ValidationError{Message: "曖昧日程モードでは回答期限を指定してください"}
 		}
-		earliest, _ := time.Parse("2006-01-02", dates[0])
+		earliest, _ := time.ParseInLocation("2006-01-02", dates[0], time.Local)
 		if !input.Deadline.Before(earliest) {
 			return nil, &ValidationError{Message: "回答期限は候補日の開始日より前に設定してください"}
 		}
@@ -451,7 +451,7 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 		return nil, &ValidationError{Message: "回答期限は予定日より前に設定してください"}
 	}
 	if event.ScheduleMode == model.EventScheduleModeAmbiguous && event.Deadline != nil && len(event.CandidateDates) > 0 {
-		earliest, _ := time.Parse("2006-01-02", event.CandidateDates[0])
+		earliest, _ := time.ParseInLocation("2006-01-02", event.CandidateDates[0], time.Local)
 		if !event.Deadline.Before(earliest) {
 			return nil, &ValidationError{Message: "回答期限は候補日の開始日より前に設定してください"}
 		}
@@ -665,14 +665,15 @@ func (s *EventService) Finalize(eventID uuid.UUID, date string, userID uuid.UUID
 	if idx < 0 {
 		return nil, &ValidationError{Message: "候補日に含まれない日程です"}
 	}
-	if date < time.Now().UTC().Format("2006-01-02") {
+	if date < time.Now().Format("2006-01-02") {
 		return nil, &ValidationError{Message: "過去の日程には確定できません"}
 	}
 
-	eventDate, err := time.Parse("2006-01-02", date)
+	parsedDate, err := time.ParseInLocation("2006-01-02", date, time.Local)
 	if err != nil {
 		return nil, &ValidationError{Message: "日程の形式が不正です"}
 	}
+	eventDate := time.Date(parsedDate.Year(), parsedDate.Month(), parsedDate.Day(), 23, 59, 59, 0, time.Local)
 
 	if err := s.eventRepo.FinalizeTx(eventID, eventDate, idx+1, event.CreatorID); err != nil {
 		return nil, err

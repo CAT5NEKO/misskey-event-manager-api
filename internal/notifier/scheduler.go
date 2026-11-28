@@ -155,7 +155,7 @@ func (ns *NotificationScheduler) notifyFinalizeDue() {
 }
 
 func finalizedDateIndex(candidateDates []string, finalized time.Time) int {
-	target := finalized.UTC().Format("2006-01-02")
+	target := finalized.In(time.Local).Format("2006-01-02")
 	for i, d := range candidateDates {
 		if d == target {
 			return i
@@ -253,7 +253,7 @@ func buildDecisionNotificationBody(title string, eventID uuid.UUID, eventURLBase
 }
 
 func formatFinalizedDate(t time.Time) string {
-	return t.UTC().Format("2006年1月2日")
+	return t.In(time.Local).Format("2006年1月2日")
 }
 
 func buildFinalizeAttendingBody(title string, eventID uuid.UUID, finalized time.Time, eventURLBase string) string {

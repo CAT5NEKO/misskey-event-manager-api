@@ -72,7 +72,7 @@ func normalizeMarks(marks []string, n int) ([]string, error) {
 }
 
 func allCandidateDatesFuture(dates []string) bool {
-	today := time.Now().UTC().Format("2006-01-02")
+	today := time.Now().Format("2006-01-02")
 	for _, d := range dates {
 		if d <= today {
 			return false
