@@ -6,6 +6,7 @@ import (
 	"miSchedule/internal/model"
 
 	"github.com/google/uuid"
+	"github.com/lib/pq"
 )
 
 type ParticipantRepo struct {
@@ -53,6 +54,35 @@ func (r *ParticipantRepo) UpdateStatus(id uuid.UUID, status string, comment *str
 func (r *ParticipantRepo) Delete(id uuid.UUID) error {
 	_, err := r.db.Exec(`DELETE FROM event_participants WHERE id = $1`, id)
 	return err
+}
+
+func (r *ParticipantRepo) ListStatusesByUser(userID uuid.UUID, eventIDs []uuid.UUID) (map[uuid.UUID]string, error) {
+	statuses := make(map[uuid.UUID]string)
+	if len(eventIDs) == 0 {
+		return statuses, nil
+	}
+
+	rows, err := r.db.Query(
+		`SELECT event_id, status FROM event_participants WHERE user_id = $1 AND event_id = ANY($2)`,
+		userID, pq.Array(eventIDs),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var eventID uuid.UUID
+		var status string
+		if err := rows.Scan(&eventID, &status); err != nil {
+			return nil, err
+		}
+		statuses[eventID] = status
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return statuses, nil
 }
 
 func (r *ParticipantRepo) ListByEvent(eventID uuid.UUID) ([]model.Participant, error) {

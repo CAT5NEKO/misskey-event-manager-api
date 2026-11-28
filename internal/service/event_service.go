@@ -295,6 +295,23 @@ func (s *EventService) List(filterStatus, filter string, userID uuid.UUID, parti
 		}
 	}
 
+	if len(events) > 0 {
+		ids := make([]uuid.UUID, 0, len(events))
+		for i := range events {
+			ids = append(ids, events[i].ID)
+		}
+		statuses, err := s.participantRepo.ListStatusesByUser(userID, ids)
+		if err != nil {
+			return nil, err
+		}
+		for i := range events {
+			if status, ok := statuses[events[i].ID]; ok {
+				current := status
+				events[i].CurrentUserStatus = &current
+			}
+		}
+	}
+
 	return &model.PaginatedEvents{
 		Events:     events,
 		TotalCount: total,
