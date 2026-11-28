@@ -253,7 +253,7 @@ func buildDecisionNotificationBody(title string, eventID uuid.UUID, eventURLBase
 }
 
 func formatFinalizedDate(t time.Time) string {
-	return t.Format("2006年1月2日")
+	return t.UTC().Format("2006年1月2日")
 }
 
 func buildFinalizeAttendingBody(title string, eventID uuid.UUID, finalized time.Time, eventURLBase string) string {
