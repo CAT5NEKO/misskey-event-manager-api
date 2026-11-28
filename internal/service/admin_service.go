@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"miSchedule/internal/config"
 	"miSchedule/internal/model"
@@ -214,6 +215,12 @@ func (s *AdminService) GetSettings() (map[string]json.RawMessage, error) {
 }
 
 func (s *AdminService) UpdateSettings(input map[string]json.RawMessage, adminID uuid.UUID, ipAddress, userAgent string) error {
+	for key, value := range input {
+		if err := validateSetting(key, value); err != nil {
+			return err
+		}
+	}
+
 	keys := make([]string, 0, len(input))
 	for key, value := range input {
 		if err := s.settingRepo.Upsert(key, value, adminID); err != nil {
@@ -222,6 +229,48 @@ func (s *AdminService) UpdateSettings(input map[string]json.RawMessage, adminID 
 		keys = append(keys, key)
 	}
 	s.logAudit(adminID, "setting.update", "setting", nil, ipAddress, userAgent, map[string]interface{}{"keys": keys})
+	return nil
+}
+
+func validateSetting(key string, value json.RawMessage) error {
+	switch key {
+	case "app.name":
+		var name string
+		if err := json.Unmarshal(value, &name); err != nil {
+			return &ValidationError{Message: "アプリ名は文字列で指定してください"}
+		}
+		if utf8.RuneCountInString(name) > 100 {
+			return &ValidationError{Message: "アプリ名は100文字以内で指定してください"}
+		}
+	case "notification.default_timing":
+		var timings []int
+		if err := json.Unmarshal(value, &timings); err != nil {
+			return &ValidationError{Message: "通知タイミングは整数の配列で指定してください"}
+		}
+		for _, v := range timings {
+			if v <= 0 {
+				return &ValidationError{Message: "通知タイミングは正の値で指定してください"}
+			}
+			if v > maxTimingMinutes {
+				return &ValidationError{Message: "通知タイミングが大きすぎます"}
+			}
+		}
+	case "events.max_per_user":
+		var maxPerUser int
+		if err := json.Unmarshal(value, &maxPerUser); err != nil {
+			return &ValidationError{Message: "イベント上限数は整数で指定してください"}
+		}
+		if maxPerUser < 0 {
+			return &ValidationError{Message: "イベント上限数は0以上で指定してください"}
+		}
+	case "users.allow_self_delete":
+		var allow bool
+		if err := json.Unmarshal(value, &allow); err != nil {
+			return &ValidationError{Message: "自己削除設定は真偽値で指定してください"}
+		}
+	default:
+		return &ValidationError{Message: fmt.Sprintf("不明な設定キーです: %s", key)}
+	}
 	return nil
 }
 

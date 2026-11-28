@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -25,9 +26,17 @@ func NewAdminHandler(adminService *service.AdminService) *AdminHandler {
 func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if page < 1 {
+		page = 1
+	}
+	if limit <= 0 {
+		limit = 20
+	} else if limit > 100 {
+		limit = 100
+	}
 	search := r.URL.Query().Get("search")
-	if len(search) > 100 {
-		search = search[:100]
+	if runes := []rune(search); len(runes) > 100 {
+		search = string(runes[:100])
 	}
 
 	result, err := h.adminService.ListUsers(page, limit, search)
@@ -110,6 +119,14 @@ func (h *AdminHandler) ActivateUser(w http.ResponseWriter, r *http.Request) {
 func (h *AdminHandler) ListEvents(w http.ResponseWriter, r *http.Request) {
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if page < 1 {
+		page = 1
+	}
+	if limit <= 0 {
+		limit = 20
+	} else if limit > 100 {
+		limit = 100
+	}
 
 	result, err := h.adminService.ListEvents(page, limit)
 	if err != nil {
@@ -165,6 +182,11 @@ func (h *AdminHandler) AddInstance(w http.ResponseWriter, r *http.Request) {
 
 	inst, err := h.adminService.AddInstance(input.Host, input.Description, adminID, ipAddress, userAgent)
 	if err != nil {
+		var ve *service.ValidationError
+		if errors.As(err, &ve) {
+			respondError(w, http.StatusBadRequest, ve.Error())
+			return
+		}
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -248,6 +270,15 @@ func (h *AdminHandler) ListAuditLogs(w http.ResponseWriter, r *http.Request) {
 		params.To = &t
 	}
 
+	if params.Page < 1 {
+		params.Page = 1
+	}
+	if params.Limit <= 0 {
+		params.Limit = 50
+	} else if params.Limit > 100 {
+		params.Limit = 100
+	}
+
 	result, err := h.adminService.ListAuditLogs(params)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
@@ -277,6 +308,15 @@ func (h *AdminHandler) UpdateSetting(w http.ResponseWriter, r *http.Request) {
 	userAgent := r.UserAgent()
 
 	if err := h.adminService.UpdateSettings(input, adminID, ipAddress, userAgent); err != nil {
+		var ve *service.ValidationError
+		if errors.As(err, &ve) {
+			respondError(w, http.StatusBadRequest, ve.Error())
+			return
+		}
+		if errors.Is(err, service.ErrInvalidInput) {
+			respondError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

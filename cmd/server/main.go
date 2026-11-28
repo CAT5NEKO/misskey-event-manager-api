@@ -154,7 +154,9 @@ func main() {
 			setting, _ := settingRepo.Get("users.allow_self_delete")
 			if setting != nil {
 				var v bool
-				if err := json.Unmarshal(setting.Value, &v); err == nil {
+				if err := json.Unmarshal(setting.Value, &v); err != nil {
+					allowSelfDelete = false
+				} else {
 					allowSelfDelete = v
 				}
 			}
