@@ -2,8 +2,10 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
+	"miSchedule/internal/auth"
 	"miSchedule/internal/middleware"
 	"miSchedule/internal/model"
 	"miSchedule/internal/service"
@@ -69,7 +71,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	resp, err := h.authService.Refresh(input.RefreshToken, ipAddress, userAgent)
 	if err != nil {
 		status := http.StatusUnauthorized
-		if err.Error() == "refresh token reuse detected" {
+		if errors.Is(err, auth.ErrTokenReuse) {
 			status = http.StatusForbidden
 		}
 		respondError(w, status, err.Error())

@@ -138,9 +138,14 @@ func (r *UserRepo) List(page, limit int, search string) ([]model.User, int, erro
 	return users, total, nil
 }
 
-func (r *UserRepo) HasAdmin() (bool, error) {
+func (r *UserRepo) CountActiveAdmins() (int, error) {
 	var count int
 	err := r.db.QueryRow(`SELECT COUNT(*) FROM users WHERE is_admin = true AND is_active = true`).Scan(&count)
+	return count, err
+}
+
+func (r *UserRepo) HasAdmin() (bool, error) {
+	count, err := r.CountActiveAdmins()
 	if err != nil {
 		return false, err
 	}
