@@ -20,7 +20,7 @@ type InstanceAllow struct {
 
 type AuditLog struct {
 	ID         uuid.UUID       `json:"id"`
-	ActorID    uuid.UUID       `json:"actor_id"`
+	ActorID    *uuid.UUID      `json:"actor_id"`
 	Action     string          `json:"action"`
 	TargetType *string         `json:"target_type"`
 	TargetID   *uuid.UUID      `json:"target_id"`
@@ -52,6 +52,6 @@ type SystemSetting struct {
 	ID        uuid.UUID       `json:"id"`
 	Key       string          `json:"key"`
 	Value     json.RawMessage `json:"value"`
-	UpdatedBy uuid.UUID       `json:"updated_by"`
+	UpdatedBy *uuid.UUID      `json:"updated_by"`
 	UpdatedAt time.Time       `json:"updated_at"`
 }

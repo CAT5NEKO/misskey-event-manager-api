@@ -469,7 +469,7 @@ func (s *EventService) logAudit(actorID uuid.UUID, action, targetType string, ta
 		detailsBytes, _ = json.Marshal(details)
 	}
 	s.auditRepo.Create(&model.AuditLog{
-		ActorID:    actorID,
+		ActorID:    &actorID,
 		Action:     action,
 		TargetType: &targetType,
 		TargetID:   targetID,

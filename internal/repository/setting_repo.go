@@ -60,10 +60,10 @@ func (r *SettingRepo) Upsert(key string, value json.RawMessage, updatedBy uuid.U
 
 func (r *SettingRepo) InitDefaults(adminID uuid.UUID) error {
 	defaults := map[string]string{
-		"app.name":                     `"miSchedule"`,
+		"app.name":                    `"miSchedule"`,
 		"notification.default_timing": `[1440, 180]`,
-		"events.max_per_user":          `0`,
-		"users.allow_self_delete":      `true`,
+		"events.max_per_user":         `0`,
+		"users.allow_self_delete":     `true`,
 	}
 	for key, val := range defaults {
 		existing, _ := r.Get(key)
