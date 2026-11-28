@@ -134,14 +134,23 @@ func buildNotificationBody(title string, eventID uuid.UUID, timingMin int, event
 }
 
 func (ns *NotificationScheduler) sendNotifications(event model.Event, timingIndex, timingMin int) {
-	notified := make(map[uuid.UUID]bool)
+	handled := make(map[uuid.UUID]bool)
+	attempted := 0
+	succeeded := 0
+
+	send := func(host, token string) {
+		attempted++
+		if ns.sendSingleNotification(host, token, event.Title, event.ID, timingMin) {
+			succeeded++
+		}
+	}
 
 	creator, err := ns.userRepo.FindByID(event.CreatorID)
 	if err == nil && creator != nil && creator.IsActive {
 		token, err := ns.userRepo.DecryptToken(creator)
 		if err == nil {
-			ns.sendSingleNotification(creator.MisskeyHost, token, event.Title, event.ID, timingMin)
-			notified[creator.ID] = true
+			handled[creator.ID] = true
+			send(creator.MisskeyHost, token)
 		}
 	}
 
@@ -155,7 +164,7 @@ func (ns *NotificationScheduler) sendNotifications(event model.Event, timingInde
 		if p.Status == model.ParticipantStatusDeclined {
 			continue
 		}
-		if notified[p.UserID] {
+		if handled[p.UserID] {
 			continue
 		}
 
@@ -170,17 +179,29 @@ func (ns *NotificationScheduler) sendNotifications(event model.Event, timingInde
 			continue
 		}
 
-		ns.sendSingleNotification(user.MisskeyHost, token, event.Title, event.ID, timingMin)
-		notified[user.ID] = true
+		handled[user.ID] = true
+		send(user.MisskeyHost, token)
 	}
 
-	if len(notified) > 0 {
-		log.Printf("notification sent for event %s (timing %d min): %d recipients", event.Title, timingMin, len(notified))
+	switch {
+	case attempted == 0:
+		// No deliverable recipients: mark so we don't retry forever.
+		ns.markNotified(event, timingIndex, timingMin)
+	case succeeded > 0:
+		log.Printf("notification sent for event %s (timing %d min): %d/%d recipients", event.Title, timingMin, succeeded, attempted)
+		ns.markNotified(event, timingIndex, timingMin)
+	default:
+		log.Printf("notification delivery failed for event %s (timing %d min): 0/%d recipients; will retry", event.Title, timingMin, attempted)
 	}
-	ns.eventRepo.UpdateNotifiedAt(event.ID, timingIndex, time.Now())
 }
 
-func (ns *NotificationScheduler) sendSingleNotification(host, token, title string, eventID uuid.UUID, timingMin int) {
+func (ns *NotificationScheduler) markNotified(event model.Event, timingIndex, timingMin int) {
+	if err := ns.eventRepo.UpdateNotifiedAt(event.ID, timingIndex, time.Now()); err != nil {
+		log.Printf("failed to persist notified_at for event %s (timing %d min): %v", event.ID, timingMin, err)
+	}
+}
+
+func (ns *NotificationScheduler) sendSingleNotification(host, token, title string, eventID uuid.UUID, timingMin int) bool {
 	body := buildNotificationBody(title, eventID, timingMin, ns.cfg.PublicURL)
 
 	payload := map[string]interface{}{
@@ -205,7 +226,7 @@ func (ns *NotificationScheduler) sendSingleNotification(host, token, title strin
 	req, err := http.NewRequest("POST", baseURL, bytes.NewReader(payloadBytes))
 	if err != nil {
 		log.Printf("notification request error: %v", err)
-		return
+		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", token))
@@ -214,11 +235,13 @@ func (ns *NotificationScheduler) sendSingleNotification(host, token, title strin
 	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("notification send error: %v", err)
-		return
+		return false
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 && resp.StatusCode != 204 {
 		log.Printf("notification returned status %d for event", resp.StatusCode)
+		return false
 	}
+	return true
 }

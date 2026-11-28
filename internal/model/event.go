@@ -47,6 +47,39 @@ type CreateEventInput struct {
 	Deadline           *time.Time `json:"deadline"`
 	NotificationTiming []int      `json:"notification_timing"`
 	LinkOnly           *bool      `json:"link_only"`
+
+	present map[string]bool
+}
+
+func recordPresent(data []byte) (map[string]bool, error) {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return nil, err
+	}
+	present := make(map[string]bool, len(keys))
+	for k := range keys {
+		present[k] = true
+	}
+	return present, nil
+}
+
+func (c *CreateEventInput) UnmarshalJSON(data []byte) error {
+	type alias CreateEventInput
+	var a alias
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	present, err := recordPresent(data)
+	if err != nil {
+		return err
+	}
+	*c = CreateEventInput(a)
+	c.present = present
+	return nil
+}
+
+func (c CreateEventInput) Has(field string) bool {
+	return c.present[field]
 }
 
 type UpdateEventInput struct {
@@ -71,15 +104,12 @@ func (u *UpdateEventInput) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &a); err != nil {
 		return err
 	}
-	var keys map[string]json.RawMessage
-	if err := json.Unmarshal(data, &keys); err != nil {
+	present, err := recordPresent(data)
+	if err != nil {
 		return err
 	}
 	*u = UpdateEventInput(a)
-	u.present = make(map[string]bool, len(keys))
-	for k := range keys {
-		u.present[k] = true
-	}
+	u.present = present
 	return nil
 }
 

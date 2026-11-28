@@ -45,6 +45,64 @@ func equalInts(a, b []int) bool {
 	return true
 }
 
+const maxTimingMinutes = 10 * 365 * 24 * 60
+
+// normalizeTimings drops duplicates and rejects non-positive or absurd values.
+func normalizeTimings(t []int) ([]int, error) {
+	out := make([]int, 0, len(t))
+	seen := make(map[int]bool, len(t))
+	for _, v := range t {
+		if v <= 0 {
+			return nil, &ValidationError{Message: "通知タイミングは正の値で指定してください"}
+		}
+		if v > maxTimingMinutes {
+			return nil, &ValidationError{Message: "通知タイミングが大きすぎます"}
+		}
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func validEventStatus(status string) bool {
+	switch status {
+	case model.EventStatusActive, model.EventStatusCancelled, model.EventStatusCompleted:
+		return true
+	}
+	return false
+}
+
+func validParticipantStatus(status string) bool {
+	switch status {
+	case model.ParticipantStatusAttending, model.ParticipantStatusDeclined, model.ParticipantStatusPending:
+		return true
+	}
+	return false
+}
+
+// remapNotified carries sent markers over to the new timing list by value, so
+// that merely adding or reordering timings does not resend delivered reminders.
+func remapNotified(oldTiming []int, oldNotified model.TimeArray, newTiming []int) model.TimeArray {
+	used := make([]bool, len(oldTiming))
+	out := make(model.TimeArray, len(newTiming))
+	for i, nt := range newTiming {
+		for j, ot := range oldTiming {
+			if used[j] || ot != nt {
+				continue
+			}
+			used[j] = true
+			if j < len(oldNotified) {
+				out[i] = oldNotified[j]
+			}
+			break
+		}
+	}
+	return out
+}
+
 type EventService struct {
 	eventRepo       *repository.EventRepo
 	participantRepo *repository.ParticipantRepo
@@ -78,19 +136,17 @@ func (s *EventService) EventTitle(id uuid.UUID) (string, error) {
 }
 
 func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID, ipAddress, userAgent string) (*model.Event, error) {
-	if len(input.NotificationTiming) == 0 {
-		setting, _ := s.settingRepo.Get("notification.default_timing")
-		if setting != nil && len(setting.Value) > 0 {
-			var defaults []int
-			if err := json.Unmarshal(setting.Value, &defaults); err == nil && len(defaults) > 0 {
-				input.NotificationTiming = defaults
-			} else {
-				input.NotificationTiming = []int{1440, 180}
-			}
-		} else {
-			input.NotificationTiming = []int{1440, 180}
-		}
+	// An omitted notification_timing uses the configured defaults; an explicit
+	// empty array means "no notifications".
+	timings := input.NotificationTiming
+	if !input.Has("notification_timing") {
+		timings = s.defaultNotificationTiming()
 	}
+	normalized, err := normalizeTimings(timings)
+	if err != nil {
+		return nil, err
+	}
+	input.NotificationTiming = normalized
 
 	setting, _ := s.settingRepo.Get("events.max_per_user")
 	maxPerUser := 0
@@ -136,6 +192,19 @@ func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID,
 
 	s.logAudit(creatorID, "event.create", "event", &event.ID, ipAddress, userAgent, nil)
 	return event, nil
+}
+
+func (s *EventService) defaultNotificationTiming() []int {
+	setting, _ := s.settingRepo.Get("notification.default_timing")
+	if setting != nil && len(setting.Value) > 0 {
+		var defaults []int
+		if err := json.Unmarshal(setting.Value, &defaults); err == nil {
+			if normalized, err := normalizeTimings(defaults); err == nil {
+				return normalized
+			}
+		}
+	}
+	return []int{1440, 180}
 }
 
 func (s *EventService) GetLimitInfo(userID uuid.UUID) (*model.EventLimitInfo, error) {
@@ -236,6 +305,8 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 
 	origEventDate := event.EventDate
 	origDeadline := event.Deadline
+	origTiming := append([]int{}, event.NotificationTiming...)
+	origNotified := append(model.TimeArray{}, event.NotifiedAt...)
 
 	if input.Title != nil {
 		event.Title = *input.Title
@@ -252,19 +323,15 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 	if input.Has("event_date") {
 		event.EventDate = input.EventDate
 	}
-
-	resetNotified := false
 	if input.Has("deadline") {
-		if !sameMinuteTime(origDeadline, input.Deadline) {
-			resetNotified = true
-		}
 		event.Deadline = input.Deadline
 	}
 	if input.Has("notification_timing") && input.NotificationTiming != nil {
-		if !equalInts(event.NotificationTiming, *input.NotificationTiming) {
-			resetNotified = true
+		normalized, err := normalizeTimings(*input.NotificationTiming)
+		if err != nil {
+			return nil, err
 		}
-		event.NotificationTiming = *input.NotificationTiming
+		event.NotificationTiming = normalized
 	}
 	if input.Status != nil {
 		event.Status = *input.Status
@@ -275,6 +342,7 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 
 	eventDateChanged := input.Has("event_date") && !sameMinuteTime(origEventDate, event.EventDate)
 	deadlineChanged := input.Has("deadline") && !sameMinuteTime(origDeadline, event.Deadline)
+	timingChanged := input.Has("notification_timing") && input.NotificationTiming != nil && !equalInts(origTiming, event.NotificationTiming)
 	now := time.Now()
 	if eventDateChanged && event.EventDate != nil && event.EventDate.Before(now) {
 		return nil, &ValidationError{Message: "予定日は現在より未来の日時を指定してください"}
@@ -289,11 +357,16 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 	if err := s.eventRepo.Update(event); err != nil {
 		return nil, err
 	}
-	if resetNotified {
+	if deadlineChanged {
 		if err := s.eventRepo.ResetNotifiedAt(eventID); err != nil {
 			return nil, err
 		}
 		event.NotifiedAt = nil
+	} else if timingChanged {
+		event.NotifiedAt = remapNotified(origTiming, origNotified, event.NotificationTiming)
+		if err := s.eventRepo.SetNotifiedAt(eventID, event.NotifiedAt); err != nil {
+			return nil, err
+		}
 	}
 
 	s.logAudit(userID, "event.update", "event", &eventID, ipAddress, userAgent, nil)

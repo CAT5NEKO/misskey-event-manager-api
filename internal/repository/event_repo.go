@@ -215,6 +215,11 @@ func (r *EventRepo) ResetNotifiedAt(eventID uuid.UUID) error {
 	return err
 }
 
+func (r *EventRepo) SetNotifiedAt(eventID uuid.UUID, notifiedAt model.TimeArray) error {
+	_, err := r.db.Exec(`UPDATE events SET notified_at = $1, updated_at = NOW() WHERE id = $2`, notifiedAt, eventID)
+	return err
+}
+
 func (r *EventRepo) UpdateNotifiedAt(eventID uuid.UUID, timingIndex int, notifiedAt time.Time) error {
 	var nt []int64
 	var na model.TimeArray
