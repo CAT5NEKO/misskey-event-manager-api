@@ -66,6 +66,7 @@ func main() {
 	userRepo := repository.NewUserRepo(db, tokenCrypto)
 	eventRepo := repository.NewEventRepo(db)
 	participantRepo := repository.NewParticipantRepo(db)
+	availabilityRepo := repository.NewAvailabilityRepo(db)
 	instanceRepo := repository.NewInstanceRepo(db)
 	auditRepo := repository.NewAuditLogRepo(db)
 	settingRepo := repository.NewSettingRepo(db)
@@ -77,7 +78,7 @@ func main() {
 	)
 
 	eventService := service.NewEventService(
-		eventRepo, participantRepo, userRepo, auditRepo, settingRepo,
+		eventRepo, participantRepo, availabilityRepo, userRepo, auditRepo, settingRepo,
 	)
 
 	adminService := service.NewAdminService(

@@ -82,6 +82,14 @@ func validParticipantStatus(status string) bool {
 	return false
 }
 
+func validScheduleMode(mode string) bool {
+	switch mode {
+	case model.EventScheduleModeNormal, model.EventScheduleModeAmbiguous:
+		return true
+	}
+	return false
+}
+
 func remapNotified(oldTiming []int, oldNotified model.TimeArray, newTiming []int) model.TimeArray {
 	used := make([]bool, len(oldTiming))
 	out := make(model.TimeArray, len(newTiming))
@@ -101,22 +109,24 @@ func remapNotified(oldTiming []int, oldNotified model.TimeArray, newTiming []int
 }
 
 type EventService struct {
-	eventRepo       *repository.EventRepo
-	participantRepo *repository.ParticipantRepo
-	userRepo        *repository.UserRepo
-	auditRepo       *repository.AuditLogRepo
-	settingRepo     *repository.SettingRepo
+	eventRepo        *repository.EventRepo
+	participantRepo  *repository.ParticipantRepo
+	availabilityRepo *repository.AvailabilityRepo
+	userRepo         *repository.UserRepo
+	auditRepo        *repository.AuditLogRepo
+	settingRepo      *repository.SettingRepo
 }
 
 func NewEventService(
 	eventRepo *repository.EventRepo,
 	participantRepo *repository.ParticipantRepo,
+	availabilityRepo *repository.AvailabilityRepo,
 	userRepo *repository.UserRepo,
 	auditRepo *repository.AuditLogRepo,
 	settingRepo *repository.SettingRepo,
 ) *EventService {
 	return &EventService{
-		eventRepo: eventRepo, participantRepo: participantRepo,
+		eventRepo: eventRepo, participantRepo: participantRepo, availabilityRepo: availabilityRepo,
 		userRepo: userRepo, auditRepo: auditRepo, settingRepo: settingRepo,
 	}
 }
@@ -142,6 +152,39 @@ func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID,
 		return nil, err
 	}
 	input.NotificationTiming = normalized
+
+	scheduleMode := input.ScheduleMode
+	if scheduleMode == "" {
+		scheduleMode = model.EventScheduleModeNormal
+	}
+	if !validScheduleMode(scheduleMode) {
+		return nil, &ValidationError{Message: "スケジュールモードが不正です"}
+	}
+
+	var candidateDates []string
+	var creatorMarks []string
+	if scheduleMode == model.EventScheduleModeAmbiguous {
+		dates, err := normalizeCandidateDates(input.CandidateDates)
+		if err != nil {
+			return nil, err
+		}
+		if !allCandidateDatesFuture(dates) {
+			return nil, &ValidationError{Message: "候補日は現在より未来の日付を指定してください"}
+		}
+		if input.Deadline == nil {
+			return nil, &ValidationError{Message: "曖昧日程モードでは回答期限を指定してください"}
+		}
+		earliest, _ := time.Parse("2006-01-02", dates[0])
+		if !input.Deadline.Before(earliest) {
+			return nil, &ValidationError{Message: "回答期限は候補日の開始日より前に設定してください"}
+		}
+		marks, err := normalizeMarks(input.Marks, len(dates))
+		if err != nil {
+			return nil, err
+		}
+		candidateDates = dates
+		creatorMarks = marks
+	}
 
 	setting, _ := s.settingRepo.Get("events.max_per_user")
 	maxPerUser := 0
@@ -173,6 +216,8 @@ func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID,
 		NotificationTiming: input.NotificationTiming,
 		Status:             model.EventStatusActive,
 		LinkOnly:           input.LinkOnly != nil && *input.LinkOnly,
+		ScheduleMode:       scheduleMode,
+		CandidateDates:     candidateDates,
 	}
 
 	if err := s.eventRepo.Create(event); err != nil {
@@ -184,6 +229,10 @@ func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID,
 		UserID:  creatorID,
 		Status:  model.ParticipantStatusAttending,
 	})
+
+	if scheduleMode == model.EventScheduleModeAmbiguous {
+		s.availabilityRepo.Upsert(event.ID, creatorID, creatorMarks)
+	}
 
 	if event.Deadline != nil && len(event.NotificationTiming) > 0 {
 		now := time.Now()
@@ -272,6 +321,16 @@ func (s *EventService) GetByID(eventID uuid.UUID, currentUserID uuid.UUID) (*mod
 	}
 	event.Participants = participants
 
+	if event.ScheduleMode == model.EventScheduleModeAmbiguous {
+		availabilities, _ := s.availabilityRepo.ListByEvent(eventID)
+		event.Availability = availabilities
+		marksList := make([][]string, 0, len(availabilities))
+		for _, a := range availabilities {
+			marksList = append(marksList, a.Marks)
+		}
+		event.BestDates = bestDates(event.CandidateDates, marksList)
+	}
+
 	return event, nil
 }
 
@@ -351,7 +410,7 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 	if input.Has("notes") {
 		event.Notes = input.Notes
 	}
-	if input.Has("event_date") {
+	if input.Has("event_date") && event.ScheduleMode != model.EventScheduleModeAmbiguous {
 		event.EventDate = input.EventDate
 	}
 	if input.Has("deadline") {
@@ -374,7 +433,7 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 		event.LinkOnly = *input.LinkOnly
 	}
 
-	eventDateChanged := input.Has("event_date") && !sameMinuteTime(origEventDate, event.EventDate)
+	eventDateChanged := input.Has("event_date") && event.ScheduleMode != model.EventScheduleModeAmbiguous && !sameMinuteTime(origEventDate, event.EventDate)
 	deadlineChanged := input.Has("deadline") && !sameMinuteTime(origDeadline, event.Deadline)
 	timingChanged := input.Has("notification_timing") && input.NotificationTiming != nil && !equalInts(origTiming, event.NotificationTiming)
 	now := time.Now()
@@ -386,6 +445,12 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 	}
 	if (eventDateChanged || deadlineChanged) && event.EventDate != nil && event.Deadline != nil && event.Deadline.After(*event.EventDate) {
 		return nil, &ValidationError{Message: "回答期限は予定日より前に設定してください"}
+	}
+	if event.ScheduleMode == model.EventScheduleModeAmbiguous && event.Deadline != nil && len(event.CandidateDates) > 0 {
+		earliest, _ := time.Parse("2006-01-02", event.CandidateDates[0])
+		if !event.Deadline.Before(earliest) {
+			return nil, &ValidationError{Message: "回答期限は候補日の開始日より前に設定してください"}
+		}
 	}
 
 	if err := s.eventRepo.Update(event); err != nil {
@@ -439,7 +504,13 @@ func (s *EventService) Join(eventID uuid.UUID, userID uuid.UUID, input model.Joi
 	if event.Status != model.EventStatusActive {
 		return nil, &ValidationError{Message: "このイベントは終了しています"}
 	}
-	if d := event.Deadline; d != nil && !d.After(time.Now()) {
+
+	isSurvey := event.ScheduleMode == model.EventScheduleModeAmbiguous && event.FinalizedAt == nil
+	expiry := event.Deadline
+	if event.ScheduleMode == model.EventScheduleModeAmbiguous && event.FinalizedAt != nil {
+		expiry = event.EventDate
+	}
+	if expiry != nil && !expiry.After(time.Now()) {
 		return nil, &ValidationError{Message: "このイベントは終了しています"}
 	}
 	if input.Status != "" && !validParticipantStatus(input.Status) {
@@ -453,7 +524,9 @@ func (s *EventService) Join(eventID uuid.UUID, userID uuid.UUID, input model.Joi
 
 	if existing != nil {
 		status := existing.Status
-		if input.Status != "" {
+		if isSurvey {
+			status = model.ParticipantStatusPending
+		} else if input.Status != "" {
 			status = input.Status
 		}
 		if err := s.participantRepo.UpdateStatus(existing.ID, status, input.Comment); err != nil {
@@ -468,7 +541,9 @@ func (s *EventService) Join(eventID uuid.UUID, userID uuid.UUID, input model.Joi
 	}
 
 	status := input.Status
-	if status == "" {
+	if isSurvey {
+		status = model.ParticipantStatusPending
+	} else if status == "" {
 		status = model.ParticipantStatusAttending
 	}
 
@@ -482,11 +557,27 @@ func (s *EventService) Join(eventID uuid.UUID, userID uuid.UUID, input model.Joi
 		return nil, err
 	}
 
+	if isSurvey {
+		marks := make([]string, len(event.CandidateDates))
+		s.availabilityRepo.Upsert(eventID, userID, marks)
+	}
+
 	s.logAudit(userID, "participant.join", "event", &eventID, ipAddress, userAgent, nil)
 	return p, nil
 }
 
 func (s *EventService) Leave(eventID uuid.UUID, userID uuid.UUID, ipAddress, userAgent string) error {
+	event, err := s.eventRepo.FindByID(eventID)
+	if err != nil {
+		return err
+	}
+	if event == nil {
+		return ErrEventNotFound
+	}
+	if event.CreatorID == userID {
+		return &ValidationError{Message: "作成者は参加を取り消せません"}
+	}
+
 	existing, err := s.participantRepo.FindByEventAndUser(eventID, userID)
 	if err != nil {
 		return err
@@ -495,8 +586,100 @@ func (s *EventService) Leave(eventID uuid.UUID, userID uuid.UUID, ipAddress, use
 		return &ValidationError{Message: "参加していません"}
 	}
 
+	if err := s.participantRepo.Delete(existing.ID); err != nil {
+		return err
+	}
+	if event.ScheduleMode == model.EventScheduleModeAmbiguous {
+		s.availabilityRepo.DeleteByEventAndUser(eventID, userID)
+	}
+
 	s.logAudit(userID, "participant.leave", "event", &eventID, ipAddress, userAgent, nil)
-	return s.participantRepo.Delete(existing.ID)
+	return nil
+}
+
+func (s *EventService) SaveAvailability(eventID uuid.UUID, userID uuid.UUID, marks []string, ipAddress, userAgent string) (*model.Availability, error) {
+	event, err := s.eventRepo.FindByID(eventID)
+	if err != nil {
+		return nil, err
+	}
+	if event == nil {
+		return nil, ErrEventNotFound
+	}
+	if event.ScheduleMode != model.EventScheduleModeAmbiguous {
+		return nil, &ValidationError{Message: "曖昧日程モードではありません"}
+	}
+	if event.FinalizedAt != nil {
+		return nil, &ValidationError{Message: "日程が確定済みのため回答を変更できません"}
+	}
+
+	isCreator := event.CreatorID == userID
+	if !isCreator {
+		p, err := s.participantRepo.FindByEventAndUser(eventID, userID)
+		if err != nil {
+			return nil, err
+		}
+		if p == nil {
+			return nil, &ValidationError{Message: "参加していません"}
+		}
+		if event.Deadline != nil && !event.Deadline.After(time.Now()) {
+			return nil, &ValidationError{Message: "回答期限を過ぎたため変更できません"}
+		}
+	}
+
+	normalized, err := normalizeMarks(marks, len(event.CandidateDates))
+	if err != nil {
+		return nil, err
+	}
+	if err := s.availabilityRepo.Upsert(eventID, userID, normalized); err != nil {
+		return nil, err
+	}
+
+	s.logAudit(userID, "participant.availability", "event", &eventID, ipAddress, userAgent, nil)
+	a, _ := s.availabilityRepo.FindByEventAndUser(eventID, userID)
+	return a, nil
+}
+
+func (s *EventService) Finalize(eventID uuid.UUID, date string, userID uuid.UUID, isAdmin bool, ipAddress, userAgent string) (*model.Event, error) {
+	event, err := s.eventRepo.FindByID(eventID)
+	if err != nil {
+		return nil, err
+	}
+	if event == nil {
+		return nil, ErrEventNotFound
+	}
+	if event.CreatorID != userID && !isAdmin {
+		return nil, ErrPermissionDenied
+	}
+	if event.ScheduleMode != model.EventScheduleModeAmbiguous {
+		return nil, &ValidationError{Message: "曖昧日程モードではありません"}
+	}
+	if event.FinalizedAt != nil {
+		return nil, &ValidationError{Message: "日程はすでに確定済みです"}
+	}
+
+	idx := candidateDateIndex(event.CandidateDates, date)
+	if idx < 0 {
+		return nil, &ValidationError{Message: "候補日に含まれない日程です"}
+	}
+	if date < time.Now().UTC().Format("2006-01-02") {
+		return nil, &ValidationError{Message: "過去の日程には確定できません"}
+	}
+
+	eventDate, err := time.Parse("2006-01-02", date)
+	if err != nil {
+		return nil, &ValidationError{Message: "日程の形式が不正です"}
+	}
+
+	if err := s.eventRepo.FinalizeTx(eventID, eventDate, idx+1, event.CreatorID); err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	event.EventDate = &eventDate
+	event.FinalizedAt = &now
+
+	s.logAudit(userID, "event.finalize", "event", &eventID, ipAddress, userAgent, map[string]interface{}{"date": date})
+	return event, nil
 }
 
 func (s *EventService) logAudit(actorID uuid.UUID, action, targetType string, targetID *uuid.UUID, ipAddress, userAgent string, details map[string]interface{}) {
