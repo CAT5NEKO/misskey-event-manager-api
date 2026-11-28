@@ -146,7 +146,7 @@ func main() {
 				}
 			}
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(fmt.Sprintf(`{"name":"%s"}`, name)))
+			json.NewEncoder(w).Encode(map[string]string{"name": name})
 		})
 
 		r.Get("/app/config", func(w http.ResponseWriter, r *http.Request) {

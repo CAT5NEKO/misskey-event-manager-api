@@ -238,8 +238,7 @@ func (s *AuthService) DeleteAccount(userID uuid.UUID, ipAddress, userAgent strin
 		return fmt.Errorf("ユーザーが見つかりません")
 	}
 
-	setting, _ := s.settingRepo.Get("users.allow_self_delete")
-	if setting != nil && string(setting.Value) == "false" {
+	if !s.selfDeleteAllowed() {
 		return fmt.Errorf("アカウント削除は無効化されています")
 	}
 
@@ -258,6 +257,21 @@ func (s *AuthService) DeleteAccount(userID uuid.UUID, ipAddress, userAgent strin
 	s.logAudit(userID, "user.delete", "user", &userID, ipAddress, userAgent, nil)
 
 	return s.userRepo.Delete(userID)
+}
+
+func (s *AuthService) selfDeleteAllowed() bool {
+	setting, err := s.settingRepo.Get("users.allow_self_delete")
+	if err != nil {
+		return false
+	}
+	if setting == nil || len(setting.Value) == 0 {
+		return true
+	}
+	var allowed bool
+	if err := json.Unmarshal(setting.Value, &allowed); err != nil {
+		return false
+	}
+	return allowed
 }
 
 func (s *AuthService) GetUser(userID uuid.UUID) (*model.User, error) {
