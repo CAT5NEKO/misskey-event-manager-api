@@ -308,6 +308,10 @@ func (s *EventService) GetByID(eventID uuid.UUID, currentUserID uuid.UUID) (*mod
 		event.Creator = creator
 	}
 
+	if event.CandidateDates == nil {
+		event.CandidateDates = []string{}
+	}
+
 	participants, _ := s.participantRepo.ListByEventWithUsers(eventID)
 	for i, p := range participants {
 		u, _ := s.userRepo.FindByID(p.UserID)
