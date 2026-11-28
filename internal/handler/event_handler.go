@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"html/template"
 	"log"
 	"net/http"
@@ -24,6 +25,20 @@ type EventHandler struct {
 
 func NewEventHandler(eventService *service.EventService) *EventHandler {
 	return &EventHandler{eventService: eventService}
+}
+
+func handleEventError(w http.ResponseWriter, err error) {
+	var ve *service.ValidationError
+	switch {
+	case errors.Is(err, service.ErrEventNotFound):
+		respondError(w, http.StatusNotFound, "イベントが見つかりません")
+	case errors.Is(err, service.ErrPermissionDenied):
+		respondError(w, http.StatusForbidden, "権限がありません")
+	case errors.As(err, &ve):
+		respondError(w, http.StatusBadRequest, ve.Error())
+	default:
+		respondError(w, http.StatusInternalServerError, err.Error())
+	}
 }
 
 func (h *EventHandler) List(w http.ResponseWriter, r *http.Request) {
@@ -132,35 +147,12 @@ func (h *EventHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := time.Now()
-	if input.EventDate != nil && input.EventDate.Before(now) {
-		respondError(w, http.StatusBadRequest, "予定日は現在より未来の日時を指定してください")
-		return
-	}
-	if input.Deadline != nil {
-		if input.Deadline.Before(now) {
-			respondError(w, http.StatusBadRequest, "回答期限は現在より未来の日時を指定してください")
-			return
-		}
-		if input.EventDate != nil && input.Deadline.After(*input.EventDate) {
-			respondError(w, http.StatusBadRequest, "回答期限は予定日より前に設定してください")
-			return
-		}
-	}
-
 	ipAddress := middleware.GetIPAddress(r)
 	userAgent := r.UserAgent()
 
 	event, err := h.eventService.Update(eventID, input, userID, isAdmin, ipAddress, userAgent)
 	if err != nil {
-		switch err.Error() {
-		case "event not found":
-			respondError(w, http.StatusNotFound, err.Error())
-		case "permission denied":
-			respondError(w, http.StatusForbidden, err.Error())
-		default:
-			respondError(w, http.StatusInternalServerError, err.Error())
-		}
+		handleEventError(w, err)
 		return
 	}
 
@@ -180,14 +172,7 @@ func (h *EventHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	userAgent := r.UserAgent()
 
 	if err := h.eventService.Delete(eventID, userID, isAdmin, ipAddress, userAgent); err != nil {
-		switch err.Error() {
-		case "event not found":
-			respondError(w, http.StatusNotFound, err.Error())
-		case "permission denied":
-			respondError(w, http.StatusForbidden, err.Error())
-		default:
-			respondError(w, http.StatusInternalServerError, err.Error())
-		}
+		handleEventError(w, err)
 		return
 	}
 

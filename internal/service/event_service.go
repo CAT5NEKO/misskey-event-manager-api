@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -11,6 +12,26 @@ import (
 
 	"github.com/google/uuid"
 )
+
+var (
+	ErrEventNotFound    = errors.New("event not found")
+	ErrPermissionDenied = errors.New("permission denied")
+	ErrInvalidInput     = errors.New("invalid input")
+)
+
+type ValidationError struct {
+	Message string
+}
+
+func (e *ValidationError) Error() string { return e.Message }
+func (e *ValidationError) Unwrap() error { return ErrInvalidInput }
+
+func sameMinuteTime(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Truncate(time.Minute).Equal(b.Truncate(time.Minute))
+}
 
 func equalInts(a, b []int) bool {
 	if len(a) != len(b) {
@@ -202,38 +223,44 @@ func (s *EventService) List(filterStatus, filter string, userID uuid.UUID, parti
 
 func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, userID uuid.UUID, isAdmin bool, ipAddress, userAgent string) (*model.Event, error) {
 	event, err := s.eventRepo.FindByID(eventID)
-	if err != nil || event == nil {
-		return nil, fmt.Errorf("イベントが見つかりません")
+	if err != nil {
+		return nil, err
+	}
+	if event == nil {
+		return nil, ErrEventNotFound
 	}
 
 	if event.CreatorID != userID && !isAdmin {
-		return nil, fmt.Errorf("権限がありません")
+		return nil, ErrPermissionDenied
 	}
+
+	origEventDate := event.EventDate
+	origDeadline := event.Deadline
 
 	if input.Title != nil {
 		event.Title = *input.Title
 	}
-	if input.Description != nil {
+	if input.Has("description") {
 		event.Description = input.Description
 	}
-	if input.Location != nil {
+	if input.Has("location") {
 		event.Location = input.Location
 	}
-	if input.Notes != nil {
+	if input.Has("notes") {
 		event.Notes = input.Notes
 	}
-	if input.EventDate != nil {
+	if input.Has("event_date") {
 		event.EventDate = input.EventDate
 	}
 
 	resetNotified := false
-	if input.Deadline != nil {
-		if event.Deadline == nil || !event.Deadline.Truncate(time.Minute).Equal(input.Deadline.Truncate(time.Minute)) {
+	if input.Has("deadline") {
+		if !sameMinuteTime(origDeadline, input.Deadline) {
 			resetNotified = true
 		}
 		event.Deadline = input.Deadline
 	}
-	if input.NotificationTiming != nil {
+	if input.Has("notification_timing") && input.NotificationTiming != nil {
 		if !equalInts(event.NotificationTiming, *input.NotificationTiming) {
 			resetNotified = true
 		}
@@ -244,6 +271,19 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 	}
 	if input.LinkOnly != nil {
 		event.LinkOnly = *input.LinkOnly
+	}
+
+	eventDateChanged := input.Has("event_date") && !sameMinuteTime(origEventDate, event.EventDate)
+	deadlineChanged := input.Has("deadline") && !sameMinuteTime(origDeadline, event.Deadline)
+	now := time.Now()
+	if eventDateChanged && event.EventDate != nil && event.EventDate.Before(now) {
+		return nil, &ValidationError{Message: "予定日は現在より未来の日時を指定してください"}
+	}
+	if deadlineChanged && event.Deadline != nil && event.Deadline.Before(now) {
+		return nil, &ValidationError{Message: "回答期限は現在より未来の日時を指定してください"}
+	}
+	if (eventDateChanged || deadlineChanged) && event.EventDate != nil && event.Deadline != nil && event.Deadline.After(*event.EventDate) {
+		return nil, &ValidationError{Message: "回答期限は予定日より前に設定してください"}
 	}
 
 	if err := s.eventRepo.Update(event); err != nil {
@@ -262,12 +302,15 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 
 func (s *EventService) Delete(eventID uuid.UUID, userID uuid.UUID, isAdmin bool, ipAddress, userAgent string) error {
 	event, err := s.eventRepo.FindByID(eventID)
-	if err != nil || event == nil {
-		return fmt.Errorf("イベントが見つかりません")
+	if err != nil {
+		return err
+	}
+	if event == nil {
+		return ErrEventNotFound
 	}
 
 	if event.CreatorID != userID && !isAdmin {
-		return fmt.Errorf("権限がありません")
+		return ErrPermissionDenied
 	}
 
 	if err := s.eventRepo.Delete(eventID); err != nil {

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -58,6 +59,32 @@ type UpdateEventInput struct {
 	NotificationTiming *[]int     `json:"notification_timing"`
 	Status             *string    `json:"status"`
 	LinkOnly           *bool      `json:"link_only"`
+
+	present map[string]bool
+}
+
+// UnmarshalJSON records which keys were present so the service can distinguish
+// an omitted field ("leave unchanged") from an explicit null ("clear").
+func (u *UpdateEventInput) UnmarshalJSON(data []byte) error {
+	type alias UpdateEventInput
+	var a alias
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return err
+	}
+	*u = UpdateEventInput(a)
+	u.present = make(map[string]bool, len(keys))
+	for k := range keys {
+		u.present[k] = true
+	}
+	return nil
+}
+
+func (u UpdateEventInput) Has(field string) bool {
+	return u.present[field]
 }
 
 type JoinEventInput struct {
