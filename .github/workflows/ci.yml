@@ -8,6 +8,15 @@ jobs:
   backend:
     runs-on: ubuntu-latest
 
+    strategy:
+      fail-fast: false
+      matrix:
+        tz: ['Asia/Tokyo', 'UTC', 'America/New_York']
+
+    env:
+      TZ: ${{ matrix.tz }}
+      TEST_DATABASE_URL: postgres://misched:misched@localhost:5432/mischedule_test?sslmode=disable
+
     services:
       postgres:
         image: postgres:16-alpine
@@ -15,6 +24,7 @@ jobs:
           POSTGRES_DB: mischedule_test
           POSTGRES_USER: misched
           POSTGRES_PASSWORD: misched
+          TZ: ${{ matrix.tz }}
         ports:
           - 5432:5432
         options: >-
@@ -22,9 +32,6 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-
-    env:
-      TEST_DATABASE_URL: postgres://misched:misched@localhost:5432/mischedule_test?sslmode=disable
 
     steps:
       - uses: actions/checkout@v4
@@ -46,5 +53,5 @@ jobs:
       - name: Vet
         run: go vet ./...
 
-      - name: Test
+      - name: Test (${{ matrix.tz }})
         run: go test ./...
