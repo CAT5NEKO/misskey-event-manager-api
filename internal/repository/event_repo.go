@@ -334,7 +334,9 @@ func (r *EventRepo) MarkExpired() (int64, error) {
 func (r *EventRepo) CountActiveByUser(userID uuid.UUID) (int, error) {
 	var count int
 	err := r.db.QueryRow(
-		`SELECT COUNT(*) FROM events WHERE creator_id = $1 AND status = 'active' AND (`+eventEffectiveExpiry+` IS NULL OR `+eventEffectiveExpiry+` > NOW())`,
+		`SELECT COUNT(*) FROM events WHERE creator_id = $1 AND status = 'active'
+		AND (schedule_mode <> 'ambiguous' OR finalized_at IS NOT NULL)
+		AND (`+eventEffectiveExpiry+` IS NULL OR `+eventEffectiveExpiry+` > NOW())`,
 		userID,
 	).Scan(&count)
 	return count, err
