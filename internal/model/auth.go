@@ -19,8 +19,8 @@ type MiAuthCheckResponse struct {
 type MiAuthSession struct {
 	ID        string    `json:"id"`
 	Host      string    `json:"host"`
-	CSRFToken  string    `json:"csrf_token"`
-	MiauthURL  string    `json:"miauth_url"`
+	CSRFToken string    `json:"csrf_token"`
+	MiauthURL string    `json:"miauth_url"`
 	CreatedAt time.Time `json:"-"`
 }
 
@@ -29,9 +29,9 @@ type AuthLoginInput struct {
 }
 
 type LoginResponse struct {
-	MiauthURL  string `json:"miauth_url"`
-	SessionID  string `json:"session_id"`
-	CSRFToken   string `json:"csrf_token"`
+	MiauthURL string `json:"miauth_url"`
+	SessionID string `json:"session_id"`
+	CSRFToken string `json:"csrf_token"`
 }
 
 type AuthCallbackInput struct {
