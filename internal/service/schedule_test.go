@@ -47,7 +47,8 @@ func TestNormalizeCandidateDates(t *testing.T) {
 		wantErr bool
 	}{
 		{"single", []string{"2026-12-03"}, []string{"2026-12-03"}, false},
-		{"sorts and dedupes", []string{"2026-12-05", "2026-12-03", "2026-12-05"}, []string{"2026-12-03", "2026-12-05"}, false},
+		{"preserves input order", []string{"2026-12-05", "2026-12-03"}, []string{"2026-12-05", "2026-12-03"}, false},
+		{"rejects duplicates", []string{"2026-12-03", "2026-12-03"}, nil, true},
 		{"empty rejected", []string{}, nil, true},
 		{"over seven rejected", []string{"2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"}, nil, true},
 		{"invalid format", []string{"12/03/2026"}, nil, true},

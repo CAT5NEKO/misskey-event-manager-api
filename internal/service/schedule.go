@@ -1,7 +1,6 @@
 package service
 
 import (
-	"sort"
 	"time"
 
 	"miSchedule/internal/model"
@@ -45,12 +44,11 @@ func normalizeCandidateDates(dates []string) ([]string, error) {
 			return nil, &ValidationError{Message: "候補日の形式が不正です"}
 		}
 		if seen[d] {
-			continue
+			return nil, &ValidationError{Message: "候補日が重複しています"}
 		}
 		seen[d] = true
 		out = append(out, d)
 	}
-	sort.Strings(out)
 	return out, nil
 }
 
