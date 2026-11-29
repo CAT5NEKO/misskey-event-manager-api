@@ -118,22 +118,19 @@ func TestNormalizeMarks(t *testing.T) {
 }
 
 func TestAllCandidateDatesFuture(t *testing.T) {
-	iso := func(d time.Time) string { return d.Format("2006-01-02") }
-	now := time.Now()
-	yesterday := iso(now.AddDate(0, 0, -1))
-	today := iso(now)
-	tomorrow := iso(now.AddDate(0, 0, 1))
-	dayAfter := iso(now.AddDate(0, 0, 2))
+	orig := nowFunc
+	defer func() { nowFunc = orig }()
+	nowFunc = func() time.Time { return time.Date(2026, 12, 1, 23, 59, 59, 0, time.Local) }
 
 	cases := []struct {
 		name string
 		in   []string
 		want bool
 	}{
-		{"all future", []string{tomorrow, dayAfter}, true},
-		{"today is not future", []string{today}, false},
-		{"yesterday rejected", []string{yesterday}, false},
-		{"mixed rejected", []string{tomorrow, yesterday}, false},
+		{"all future", []string{"2026-12-02", "2026-12-03"}, true},
+		{"today is not future", []string{"2026-12-01"}, false},
+		{"yesterday rejected", []string{"2026-11-30"}, false},
+		{"mixed rejected", []string{"2026-12-02", "2026-11-30"}, false},
 		{"empty is vacuously true", []string{}, true},
 	}
 	for _, c := range cases {
@@ -142,6 +139,19 @@ func TestAllCandidateDatesFuture(t *testing.T) {
 				t.Errorf("allCandidateDatesFuture(%v) = %v, want %v", c.in, got, c.want)
 			}
 		})
+	}
+}
+
+func TestAllCandidateDatesFutureMidnightBoundary(t *testing.T) {
+	orig := nowFunc
+	defer func() { nowFunc = orig }()
+	nowFunc = func() time.Time { return time.Date(2026, 12, 2, 0, 0, 0, 0, time.Local) }
+
+	if allCandidateDatesFuture([]string{"2026-12-02"}) {
+		t.Error("candidate equal to today at exact midnight must be rejected")
+	}
+	if !allCandidateDatesFuture([]string{"2026-12-03"}) {
+		t.Error("candidate one day later must be accepted")
 	}
 }
 

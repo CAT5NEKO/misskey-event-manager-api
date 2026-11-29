@@ -239,7 +239,7 @@ func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID,
 	}
 
 	if event.Deadline != nil && len(event.NotificationTiming) > 0 {
-		now := time.Now()
+		now := nowFunc()
 		notified := make(model.TimeArray, len(event.NotificationTiming))
 		anySet := false
 		for i, timing := range event.NotificationTiming {
@@ -444,7 +444,7 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 	eventDateChanged := input.Has("event_date") && event.ScheduleMode != model.EventScheduleModeAmbiguous && !sameMinuteTime(origEventDate, event.EventDate)
 	deadlineChanged := input.Has("deadline") && !sameMinuteTime(origDeadline, event.Deadline)
 	timingChanged := input.Has("notification_timing") && input.NotificationTiming != nil && !equalInts(origTiming, event.NotificationTiming)
-	now := time.Now()
+	now := nowFunc()
 	if eventDateChanged && event.EventDate != nil && event.EventDate.Before(now) {
 		return nil, &ValidationError{Message: "予定日は現在より未来の日時を指定してください"}
 	}
@@ -523,7 +523,7 @@ func (s *EventService) Join(eventID uuid.UUID, userID uuid.UUID, input model.Joi
 	if event.ScheduleMode == model.EventScheduleModeAmbiguous && event.FinalizedAt != nil {
 		expiry = event.EventDate
 	}
-	if expiry != nil && !expiry.After(time.Now()) {
+	if expiry != nil && !expiry.After(nowFunc()) {
 		return nil, &ValidationError{Message: "このイベントは終了しています"}
 	}
 	if input.Status != "" && !validParticipantStatus(input.Status) {
@@ -593,7 +593,7 @@ func (s *EventService) Leave(eventID uuid.UUID, userID uuid.UUID, ipAddress, use
 		return &ValidationError{Message: "作成者は参加を取り消せません"}
 	}
 	if event.ScheduleMode == model.EventScheduleModeAmbiguous && event.FinalizedAt == nil {
-		if event.Deadline != nil && !event.Deadline.After(time.Now()) {
+		if event.Deadline != nil && !event.Deadline.After(nowFunc()) {
 			return &ValidationError{Message: "回答期限を過ぎたため取り消せません"}
 		}
 	}
@@ -647,7 +647,7 @@ func (s *EventService) SaveAvailability(eventID uuid.UUID, userID uuid.UUID, mar
 		if p == nil {
 			return nil, &ValidationError{Message: "参加していません"}
 		}
-		if event.Deadline != nil && !event.Deadline.After(time.Now()) {
+		if event.Deadline != nil && !event.Deadline.After(nowFunc()) {
 			return nil, &ValidationError{Message: "回答期限を過ぎたため変更できません"}
 		}
 	}
@@ -690,7 +690,7 @@ func (s *EventService) Finalize(eventID uuid.UUID, date string, userID uuid.UUID
 	if idx < 0 {
 		return nil, &ValidationError{Message: "候補日に含まれない日程です"}
 	}
-	if date < time.Now().Format("2006-01-02") {
+	if date < nowFunc().Format("2006-01-02") {
 		return nil, &ValidationError{Message: "過去の日程には確定できません"}
 	}
 
@@ -708,7 +708,7 @@ func (s *EventService) Finalize(eventID uuid.UUID, date string, userID uuid.UUID
 		return nil, &ValidationError{Message: "日程はすでに確定済みです"}
 	}
 
-	now := time.Now()
+	now := nowFunc()
 	event.EventDate = &eventDate
 	event.FinalizedAt = &now
 

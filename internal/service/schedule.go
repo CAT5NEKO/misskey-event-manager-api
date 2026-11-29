@@ -6,6 +6,8 @@ import (
 	"miSchedule/internal/model"
 )
 
+var nowFunc = time.Now
+
 func validMark(m string) bool {
 	switch m {
 	case model.MarkYes, model.MarkMaybe, model.MarkNo, "":
@@ -70,7 +72,7 @@ func normalizeMarks(marks []string, n int) ([]string, error) {
 }
 
 func allCandidateDatesFuture(dates []string) bool {
-	today := time.Now().Format("2006-01-02")
+	today := nowFunc().Format("2006-01-02")
 	for _, d := range dates {
 		if d <= today {
 			return false
