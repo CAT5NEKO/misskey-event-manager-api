@@ -292,7 +292,7 @@ func (r *EventRepo) FindEventsNeedingNotification() ([]model.Event, error) {
 		`SELECT id, creator_id, title, description, location, notes,
 		 event_date, deadline, notification_timing, notified_at, status, link_only, created_at, updated_at
 		FROM events WHERE status = 'active' AND deadline IS NOT NULL AND notification_timing IS NOT NULL
-		AND cardinality(notification_timing) > 0`,
+		AND cardinality(notification_timing) > 0 AND (schedule_mode <> 'ambiguous' OR finalized_at IS NULL)`,
 	)
 	if err != nil {
 		return nil, err
@@ -380,7 +380,7 @@ func (r *EventRepo) FindEventsNeedingFinalizeNotification() ([]model.Event, erro
 		`SELECT id, creator_id, title, description, location, notes,
 		 event_date, deadline, notification_timing, notified_at, status, link_only, schedule_mode, candidate_dates,
 		 finalized_at, decision_notified_at, finalize_notified_at, created_at, updated_at
-		FROM events WHERE schedule_mode = 'ambiguous' AND finalized_at IS NOT NULL AND finalize_notified_at IS NULL`,
+		FROM events WHERE schedule_mode = 'ambiguous' AND status = 'active' AND finalized_at IS NOT NULL AND finalize_notified_at IS NULL`,
 	)
 	if err != nil {
 		return nil, err
@@ -409,32 +409,47 @@ func (r *EventRepo) FindEventsNeedingFinalizeNotification() ([]model.Event, erro
 	return events, nil
 }
 
-func (r *EventRepo) FinalizeTx(eventID uuid.UUID, eventDate time.Time, marksIndex int, creatorID uuid.UUID) error {
+func (r *EventRepo) FinalizeTx(eventID uuid.UUID, eventDate time.Time, marksIndex int, creatorID uuid.UUID) (bool, error) {
 	tx, err := r.db.Begin()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 
 	if _, err := tx.Exec(
-		`UPDATE event_participants ep
-		SET status = CASE WHEN av.marks[$1] = 'o' THEN 'attending' ELSE 'declined' END, updated_at = NOW()
-		FROM event_availability av
-		WHERE av.event_id = ep.event_id AND av.user_id = ep.user_id
-		AND ep.event_id = $2 AND ep.user_id <> $3`,
-		marksIndex, eventID, creatorID,
+		`UPDATE event_participants SET status = 'declined', updated_at = NOW()
+		WHERE event_id = $1 AND user_id <> $2`,
+		eventID, creatorID,
 	); err != nil {
-		return err
+		return false, err
 	}
 
 	if _, err := tx.Exec(
-		`UPDATE events SET event_date = $1, finalized_at = NOW(), updated_at = NOW() WHERE id = $2`,
-		eventDate, eventID,
+		`UPDATE event_participants ep
+		SET status = 'attending', updated_at = NOW()
+		FROM event_availability av
+		WHERE av.event_id = ep.event_id AND av.user_id = ep.user_id
+		AND ep.event_id = $1 AND ep.user_id <> $2 AND av.marks[$3] = 'o'`,
+		eventID, creatorID, marksIndex,
 	); err != nil {
-		return err
+		return false, err
 	}
 
-	return tx.Commit()
+	res, err := tx.Exec(
+		`UPDATE events SET event_date = $1, finalized_at = NOW(), updated_at = NOW() WHERE id = $2 AND finalized_at IS NULL`,
+		eventDate, eventID,
+	)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (r *EventRepo) SetDecisionNotifiedAt(eventID uuid.UUID, t time.Time) error {

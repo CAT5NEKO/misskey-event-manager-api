@@ -224,14 +224,18 @@ func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID,
 		return nil, err
 	}
 
-	s.participantRepo.Create(&model.Participant{
+	if err := s.participantRepo.Create(&model.Participant{
 		EventID: event.ID,
 		UserID:  creatorID,
 		Status:  model.ParticipantStatusAttending,
-	})
+	}); err != nil {
+		return nil, err
+	}
 
 	if scheduleMode == model.EventScheduleModeAmbiguous {
-		s.availabilityRepo.Upsert(event.ID, creatorID, creatorMarks)
+		if err := s.availabilityRepo.Upsert(event.ID, creatorID, creatorMarks); err != nil {
+			return nil, err
+		}
 	}
 
 	if event.Deadline != nil && len(event.NotificationTiming) > 0 {
@@ -450,10 +454,15 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 	if (eventDateChanged || deadlineChanged) && event.EventDate != nil && event.Deadline != nil && event.Deadline.After(*event.EventDate) {
 		return nil, &ValidationError{Message: "回答期限は予定日より前に設定してください"}
 	}
-	if event.ScheduleMode == model.EventScheduleModeAmbiguous && event.Deadline != nil && len(event.CandidateDates) > 0 {
-		earliest, _ := time.ParseInLocation("2006-01-02", event.CandidateDates[0], time.Local)
-		if !event.Deadline.Before(earliest) {
-			return nil, &ValidationError{Message: "回答期限は候補日の開始日より前に設定してください"}
+	if event.ScheduleMode == model.EventScheduleModeAmbiguous {
+		if event.Deadline == nil {
+			return nil, &ValidationError{Message: "曖昧日程モードでは回答期限を指定してください"}
+		}
+		if len(event.CandidateDates) > 0 {
+			earliest, _ := time.ParseInLocation("2006-01-02", event.CandidateDates[0], time.Local)
+			if !event.Deadline.Before(earliest) {
+				return nil, &ValidationError{Message: "回答期限は候補日の開始日より前に設定してください"}
+			}
 		}
 	}
 
@@ -563,7 +572,9 @@ func (s *EventService) Join(eventID uuid.UUID, userID uuid.UUID, input model.Joi
 
 	if isSurvey {
 		marks := make([]string, len(event.CandidateDates))
-		s.availabilityRepo.Upsert(eventID, userID, marks)
+		if err := s.availabilityRepo.Upsert(eventID, userID, marks); err != nil {
+			return nil, err
+		}
 	}
 
 	s.logAudit(userID, "participant.join", "event", &eventID, ipAddress, userAgent, nil)
@@ -580,6 +591,11 @@ func (s *EventService) Leave(eventID uuid.UUID, userID uuid.UUID, ipAddress, use
 	}
 	if event.CreatorID == userID {
 		return &ValidationError{Message: "作成者は参加を取り消せません"}
+	}
+	if event.ScheduleMode == model.EventScheduleModeAmbiguous && event.FinalizedAt == nil {
+		if event.Deadline != nil && !event.Deadline.After(time.Now()) {
+			return &ValidationError{Message: "回答期限を過ぎたため取り消せません"}
+		}
 	}
 
 	existing, err := s.participantRepo.FindByEventAndUser(eventID, userID)
@@ -612,8 +628,14 @@ func (s *EventService) SaveAvailability(eventID uuid.UUID, userID uuid.UUID, mar
 	if event.ScheduleMode != model.EventScheduleModeAmbiguous {
 		return nil, &ValidationError{Message: "曖昧日程モードではありません"}
 	}
+	if event.Status != model.EventStatusActive {
+		return nil, &ValidationError{Message: "このイベントは終了しています"}
+	}
 	if event.FinalizedAt != nil {
 		return nil, &ValidationError{Message: "日程が確定済みのため回答を変更できません"}
+	}
+	if marks == nil {
+		return nil, &ValidationError{Message: "回答が不正です"}
 	}
 
 	isCreator := event.CreatorID == userID
@@ -657,6 +679,9 @@ func (s *EventService) Finalize(eventID uuid.UUID, date string, userID uuid.UUID
 	if event.ScheduleMode != model.EventScheduleModeAmbiguous {
 		return nil, &ValidationError{Message: "曖昧日程モードではありません"}
 	}
+	if event.Status != model.EventStatusActive {
+		return nil, &ValidationError{Message: "このイベントは終了しています"}
+	}
 	if event.FinalizedAt != nil {
 		return nil, &ValidationError{Message: "日程はすでに確定済みです"}
 	}
@@ -675,8 +700,12 @@ func (s *EventService) Finalize(eventID uuid.UUID, date string, userID uuid.UUID
 	}
 	eventDate := time.Date(parsedDate.Year(), parsedDate.Month(), parsedDate.Day(), 23, 59, 59, 0, time.Local)
 
-	if err := s.eventRepo.FinalizeTx(eventID, eventDate, idx+1, event.CreatorID); err != nil {
+	finalized, err := s.eventRepo.FinalizeTx(eventID, eventDate, idx+1, event.CreatorID)
+	if err != nil {
 		return nil, err
+	}
+	if !finalized {
+		return nil, &ValidationError{Message: "日程はすでに確定済みです"}
 	}
 
 	now := time.Now()
