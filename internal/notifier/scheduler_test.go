@@ -352,3 +352,75 @@ func TestBuildNotificationBodyURLPresence(t *testing.T) {
 		}
 	}
 }
+
+func newTestScheduler(interval time.Duration) *NotificationScheduler {
+	return &NotificationScheduler{
+		interval:   interval,
+		retry:      make(map[string]*retryState),
+		suppressed: make(map[string]bool),
+	}
+}
+
+func TestAttemptBackoffAndGiveUp(t *testing.T) {
+	ns := newTestScheduler(time.Minute)
+	key := "r:evt:0"
+	now := time.Now()
+
+	if !ns.canAttempt(key, now) {
+		t.Fatalf("fresh key should be attemptable")
+	}
+
+	for i := 1; i < maxNotificationAttempts; i++ {
+		if ns.markFailure(key, now) {
+			t.Fatalf("attempt %d should not give up yet", i)
+		}
+		if ns.canAttempt(key, now) {
+			t.Fatalf("attempt %d should be in backoff immediately after failure", i)
+		}
+		if !ns.canAttempt(key, now.Add(time.Duration(i)*time.Minute+time.Second)) {
+			t.Fatalf("attempt %d should be attemptable after backoff", i)
+		}
+	}
+
+	if !ns.markFailure(key, now) {
+		t.Fatalf("final attempt should give up")
+	}
+	if ns.canAttempt(key, now.Add(24*time.Hour)) {
+		t.Fatalf("given-up key must never be attemptable")
+	}
+}
+
+func TestSuppressBlocksAttempts(t *testing.T) {
+	ns := newTestScheduler(time.Minute)
+	ns.suppress("f:evt")
+	if ns.canAttempt("f:evt", time.Now().Add(24*time.Hour)) {
+		t.Fatalf("suppressed key must be blocked")
+	}
+}
+
+func TestFinishClearsOrSuppresses(t *testing.T) {
+	ns := newTestScheduler(time.Minute)
+	key := "d:evt"
+	now := time.Now()
+	ns.markFailure(key, now)
+	if ns.canAttempt(key, now) {
+		t.Fatalf("expected backoff after failure")
+	}
+
+	ns.finish(key, func() error { return nil })
+	if !ns.canAttempt(key, now) {
+		t.Fatalf("successful finish should clear retry state")
+	}
+
+	ns.markFailure(key, now)
+	ns.finish(key, func() error { return errBoom })
+	if ns.canAttempt(key, time.Now().Add(24*time.Hour)) {
+		t.Fatalf("persist failure should suppress further attempts")
+	}
+}
+
+var errBoom = &testError{}
+
+type testError struct{}
+
+func (e *testError) Error() string { return "boom" }

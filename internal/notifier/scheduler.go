@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"miSchedule/internal/config"
@@ -16,6 +17,16 @@ import (
 	"github.com/google/uuid"
 )
 
+const (
+	maxNotificationAttempts = 5
+	maxNotificationBackoff  = 30 * time.Minute
+)
+
+type retryState struct {
+	attempts int
+	nextAt   time.Time
+}
+
 type NotificationScheduler struct {
 	cfg              *config.Config
 	eventRepo        *repository.EventRepo
@@ -23,6 +34,11 @@ type NotificationScheduler struct {
 	availabilityRepo *repository.AvailabilityRepo
 	userRepo         *repository.UserRepo
 	auditRepo        *repository.AuditLogRepo
+
+	mu         sync.Mutex
+	interval   time.Duration
+	retry      map[string]*retryState
+	suppressed map[string]bool
 }
 
 func NewNotificationScheduler(
@@ -36,6 +52,8 @@ func NewNotificationScheduler(
 	return &NotificationScheduler{
 		cfg: cfg, eventRepo: eventRepo, participantRepo: participantRepo,
 		availabilityRepo: availabilityRepo, userRepo: userRepo, auditRepo: auditRepo,
+		retry:      make(map[string]*retryState),
+		suppressed: make(map[string]bool),
 	}
 }
 
@@ -44,6 +62,7 @@ func (ns *NotificationScheduler) Run() {
 	if interval < 30*time.Second {
 		interval = 30 * time.Second
 	}
+	ns.interval = interval
 
 	go func() {
 		for {
@@ -53,6 +72,71 @@ func (ns *NotificationScheduler) Run() {
 	log.Printf("notification scheduler started with %s interval", interval)
 	if ns.cfg.PublicURL == "" {
 		log.Printf("warning: PUBLIC_URL is not set; notifications will omit the event link")
+	}
+}
+
+func (ns *NotificationScheduler) canAttempt(key string, now time.Time) bool {
+	ns.mu.Lock()
+	defer ns.mu.Unlock()
+	if ns.suppressed[key] {
+		return false
+	}
+	if st := ns.retry[key]; st != nil && now.Before(st.nextAt) {
+		return false
+	}
+	return true
+}
+
+func (ns *NotificationScheduler) clearAttempt(key string) {
+	ns.mu.Lock()
+	delete(ns.retry, key)
+	ns.mu.Unlock()
+}
+
+func (ns *NotificationScheduler) suppress(key string) {
+	ns.mu.Lock()
+	delete(ns.retry, key)
+	ns.suppressed[key] = true
+	ns.mu.Unlock()
+}
+
+func (ns *NotificationScheduler) markFailure(key string, now time.Time) bool {
+	ns.mu.Lock()
+	defer ns.mu.Unlock()
+	st := ns.retry[key]
+	if st == nil {
+		st = &retryState{}
+		ns.retry[key] = st
+	}
+	st.attempts++
+	if st.attempts >= maxNotificationAttempts {
+		delete(ns.retry, key)
+		ns.suppressed[key] = true
+		return true
+	}
+	backoff := time.Duration(st.attempts) * ns.interval
+	if backoff > maxNotificationBackoff {
+		backoff = maxNotificationBackoff
+	}
+	st.nextAt = now.Add(backoff)
+	return false
+}
+
+func (ns *NotificationScheduler) finish(key string, persist func() error) {
+	if err := persist(); err != nil {
+		log.Printf("failed to persist notification marker for %s: %v; suppressing further sends", key, err)
+		ns.suppress(key)
+		return
+	}
+	ns.clearAttempt(key)
+}
+
+func (ns *NotificationScheduler) fail(key string, persist func() error) {
+	if ns.markFailure(key, time.Now()) {
+		log.Printf("notification %s: giving up after %d attempts", key, maxNotificationAttempts)
+		if err := persist(); err != nil {
+			log.Printf("failed to persist give-up marker for %s: %v", key, err)
+		}
 	}
 }
 
@@ -75,19 +159,29 @@ func (ns *NotificationScheduler) notifyDecisionsDue() {
 		log.Printf("decision notification check error: %v", err)
 		return
 	}
+	now := time.Now()
 	for _, event := range events {
+		key := "d:" + event.ID.String()
+		if !ns.canAttempt(key, now) {
+			continue
+		}
+		persist := func() error { return ns.eventRepo.SetDecisionNotifiedAt(event.ID, time.Now()) }
+
 		creator, err := ns.userRepo.FindByID(event.CreatorID)
 		if err != nil || creator == nil || !creator.IsActive {
-			ns.eventRepo.SetDecisionNotifiedAt(event.ID, time.Now())
+			ns.finish(key, persist)
 			continue
 		}
 		token, err := ns.userRepo.DecryptToken(creator)
 		if err != nil {
+			ns.fail(key, persist)
 			continue
 		}
 		body := buildDecisionNotificationBody(event.Title, event.ID, ns.cfg.PublicURL)
 		if ns.sendNotification(creator.MisskeyHost, token, body) {
-			ns.eventRepo.SetDecisionNotifiedAt(event.ID, time.Now())
+			ns.finish(key, persist)
+		} else {
+			ns.fail(key, persist)
 		}
 	}
 }
@@ -98,19 +192,27 @@ func (ns *NotificationScheduler) notifyFinalizeDue() {
 		log.Printf("finalize notification check error: %v", err)
 		return
 	}
+	now := time.Now()
 	for _, event := range events {
+		key := "f:" + event.ID.String()
+		if !ns.canAttempt(key, now) {
+			continue
+		}
+		persist := func() error { return ns.eventRepo.SetFinalizeNotifiedAt(event.ID, time.Now()) }
+
 		if event.EventDate == nil {
-			ns.eventRepo.SetFinalizeNotifiedAt(event.ID, time.Now())
+			ns.finish(key, persist)
 			continue
 		}
 		idx := finalizedDateIndex(event.CandidateDates, *event.EventDate)
 		if idx < 0 {
-			ns.eventRepo.SetFinalizeNotifiedAt(event.ID, time.Now())
+			ns.finish(key, persist)
 			continue
 		}
 
 		availabilities, err := ns.availabilityRepo.ListByEvent(event.ID)
 		if err != nil {
+			ns.fail(key, persist)
 			continue
 		}
 
@@ -149,7 +251,9 @@ func (ns *NotificationScheduler) notifyFinalizeDue() {
 		}
 
 		if attempted == 0 || succeeded == attempted {
-			ns.eventRepo.SetFinalizeNotifiedAt(event.ID, time.Now())
+			ns.finish(key, persist)
+		} else {
+			ns.fail(key, persist)
 		}
 	}
 }
@@ -188,12 +292,30 @@ func (ns *NotificationScheduler) notifyDue(events []model.Event, interval time.D
 				continue
 			}
 
+			key := fmt.Sprintf("r:%s:%d", event.ID, i)
+			timingIndex := i
+			persist := func() error {
+				return ns.eventRepo.UpdateNotifiedAt(event.ID, timingIndex, time.Now())
+			}
+
 			if now.Sub(notifyAt) > grace {
-				ns.markNotified(event, i, timingMin)
+				ns.finish(key, persist)
+				continue
+			}
+			if !ns.canAttempt(key, now) {
 				continue
 			}
 
-			ns.sendNotifications(event, i, timingMin)
+			attempted, succeeded := ns.trySendNotifications(event, timingMin)
+			if attempted == 0 || succeeded == attempted {
+				if attempted > 0 {
+					log.Printf("notification sent for event %s (timing %d min): %d/%d recipients", event.Title, timingMin, succeeded, attempted)
+				}
+				ns.finish(key, persist)
+			} else {
+				log.Printf("notification delivery failed for event %s (timing %d min): %d/%d recipients", event.Title, timingMin, succeeded, attempted)
+				ns.fail(key, persist)
+			}
 		}
 	}
 }
@@ -264,7 +386,7 @@ func buildFinalizeMaybeBody(title string, eventID uuid.UUID, finalized time.Time
 	return fmt.Sprintf("[日程確定] %s\n日程が決まりました：%s\n参加する場合は、イベントページから「参加」を押してください。%s", title, formatFinalizedDate(finalized), eventLink(eventURLBase, eventID))
 }
 
-func (ns *NotificationScheduler) sendNotifications(event model.Event, timingIndex, timingMin int) {
+func (ns *NotificationScheduler) trySendNotifications(event model.Event, timingMin int) (int, int) {
 	handled := make(map[uuid.UUID]bool)
 	attempted := 0
 	succeeded := 0
@@ -288,7 +410,7 @@ func (ns *NotificationScheduler) sendNotifications(event model.Event, timingInde
 	participants, err := ns.participantRepo.ListByEvent(event.ID)
 	if err != nil {
 		log.Printf("failed to get participants for event %s: %v", event.ID, err)
-		return
+		return attempted, succeeded
 	}
 
 	for _, p := range participants {
@@ -314,21 +436,7 @@ func (ns *NotificationScheduler) sendNotifications(event model.Event, timingInde
 		send(user.MisskeyHost, token)
 	}
 
-	switch {
-	case attempted == 0:
-		ns.markNotified(event, timingIndex, timingMin)
-	case succeeded == attempted:
-		log.Printf("notification sent for event %s (timing %d min): %d/%d recipients", event.Title, timingMin, succeeded, attempted)
-		ns.markNotified(event, timingIndex, timingMin)
-	default:
-		log.Printf("notification delivery failed for event %s (timing %d min): %d/%d recipients; will retry", event.Title, timingMin, succeeded, attempted)
-	}
-}
-
-func (ns *NotificationScheduler) markNotified(event model.Event, timingIndex, timingMin int) {
-	if err := ns.eventRepo.UpdateNotifiedAt(event.ID, timingIndex, time.Now()); err != nil {
-		log.Printf("failed to persist notified_at for event %s (timing %d min): %v", event.ID, timingMin, err)
-	}
+	return attempted, succeeded
 }
 
 func (ns *NotificationScheduler) sendSingleNotification(host, token, title string, eventID uuid.UUID, timingMin int) bool {
