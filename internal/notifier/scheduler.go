@@ -22,6 +22,28 @@ const (
 	maxNotificationBackoff  = 30 * time.Minute
 )
 
+type reminderAction int
+
+const (
+	reminderSkip reminderAction = iota
+	reminderSend
+	reminderMarkOnly
+)
+
+func reminderActionFor(now, deadline time.Time, timingMin int, alreadyNotified bool, grace time.Duration) reminderAction {
+	if alreadyNotified || !now.Before(deadline) {
+		return reminderSkip
+	}
+	notifyAt := deadline.Add(-time.Duration(timingMin) * time.Minute)
+	if now.Before(notifyAt) {
+		return reminderSkip
+	}
+	if now.Sub(notifyAt) > grace {
+		return reminderMarkOnly
+	}
+	return reminderSend
+}
+
 type retryState struct {
 	attempts int
 	nextAt   time.Time
@@ -278,17 +300,11 @@ func (ns *NotificationScheduler) notifyDue(events []model.Event, interval time.D
 		if event.Deadline == nil {
 			continue
 		}
-		if !now.Before(*event.Deadline) {
-			continue
-		}
 
 		for i, timingMin := range event.NotificationTiming {
-			if len(event.NotifiedAt) > i && !event.NotifiedAt[i].IsZero() {
-				continue
-			}
-
-			notifyAt := event.Deadline.Add(-time.Duration(timingMin) * time.Minute)
-			if now.Before(notifyAt) {
+			already := len(event.NotifiedAt) > i && !event.NotifiedAt[i].IsZero()
+			action := reminderActionFor(now, *event.Deadline, timingMin, already, grace)
+			if action == reminderSkip {
 				continue
 			}
 
@@ -298,10 +314,11 @@ func (ns *NotificationScheduler) notifyDue(events []model.Event, interval time.D
 				return ns.eventRepo.UpdateNotifiedAt(event.ID, timingIndex, time.Now())
 			}
 
-			if now.Sub(notifyAt) > grace {
+			if action == reminderMarkOnly {
 				ns.finish(key, persist)
 				continue
 			}
+
 			if !ns.canAttempt(key, now) {
 				continue
 			}

@@ -440,3 +440,60 @@ func TestReminderQueryExcludesFinalizedAmbiguous(t *testing.T) {
 		t.Fatal("finalized ambiguous must be excluded from reminders")
 	}
 }
+
+func TestFinalizeRejectsNonCandidateDate(t *testing.T) {
+	db := testDB(t)
+	resetDB(t, db)
+	creator := seedUser(t, db, "creator")
+	svc := newService(t, db)
+
+	d2 := day(2)
+	in := makeInput[model.CreateEventInput](t, map[string]any{
+		"title":               "noncand",
+		"schedule_mode":       "ambiguous",
+		"candidate_dates":     []string{d2},
+		"deadline":            inDuration(24 * time.Hour),
+		"notification_timing": []any{},
+		"marks":               []string{"o"},
+	})
+	ev, err := svc.Create(in, creator, "127.0.0.1", "ua")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	if _, err := svc.Finalize(ev.ID, day(10), creator, false, "127.0.0.1", "ua"); err == nil {
+		t.Fatal("finalize to non-candidate date succeeded, want error")
+	} else {
+		var ve *service.ValidationError
+		if !errors.As(err, &ve) {
+			t.Fatalf("error = %v, want *ValidationError", err)
+		}
+	}
+}
+
+func TestFinalizeRejectsPastCandidateDate(t *testing.T) {
+	db := testDB(t)
+	resetDB(t, db)
+	creator := seedUser(t, db, "creator")
+	svc := newService(t, db)
+
+	yesterday := time.Now().AddDate(0, 0, -1).Format("2006-01-02")
+	var eventID uuid.UUID
+	if err := db.QueryRow(
+		`INSERT INTO events (creator_id, title, status, link_only, schedule_mode, candidate_dates, deadline, notification_timing, notified_at)
+		VALUES ($1, 'past', 'active', false, 'ambiguous', ARRAY[$2]::date[], now() - interval '2 hours', '{}', '{}')
+		RETURNING id`,
+		creator, yesterday,
+	).Scan(&eventID); err != nil {
+		t.Fatalf("insert past event: %v", err)
+	}
+
+	if _, err := svc.Finalize(eventID, yesterday, creator, false, "127.0.0.1", "ua"); err == nil {
+		t.Fatal("finalize to past date succeeded, want error")
+	} else {
+		var ve *service.ValidationError
+		if !errors.As(err, &ve) {
+			t.Fatalf("error = %v, want *ValidationError", err)
+		}
+	}
+}

@@ -487,3 +487,45 @@ func TestBackoffCappedAtMax(t *testing.T) {
 		t.Fatalf("should be attemptable after the capped backoff")
 	}
 }
+
+func TestReminderActionFor(t *testing.T) {
+	deadline := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
+	grace := 5 * time.Minute
+	notifyAt := deadline.Add(-60 * time.Minute) // 13:00
+	cases := []struct {
+		name     string
+		now      time.Time
+		timing   int
+		notified bool
+		want     reminderAction
+	}{
+		{"already notified", notifyAt, 60, true, reminderSkip},
+		{"before due", deadline.Add(-90 * time.Minute), 60, false, reminderSkip},
+		{"exactly due", notifyAt, 60, false, reminderSend},
+		{"within grace", notifyAt.Add(grace), 60, false, reminderSend},
+		{"just beyond grace", notifyAt.Add(grace + time.Nanosecond), 60, false, reminderMarkOnly},
+		{"at deadline", deadline, 60, false, reminderSkip},
+		{"after deadline", deadline.Add(time.Minute), 60, false, reminderSkip},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := reminderActionFor(c.now, deadline, c.timing, c.notified, grace); got != c.want {
+				t.Errorf("reminderActionFor = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestFinalizedDateIndex(t *testing.T) {
+	dates := []string{"2026-12-01", "2026-12-02", "2026-12-03"}
+	local := time.Date(2026, 12, 2, 23, 59, 59, 0, time.Local)
+	if got := finalizedDateIndex(dates, local); got != 1 {
+		t.Errorf("local finalized index = %d, want 1", got)
+	}
+	if got := finalizedDateIndex(dates, local.UTC()); got != 1 {
+		t.Errorf("utc-equivalent finalized index = %d, want 1", got)
+	}
+	if got := finalizedDateIndex(dates, time.Date(2026, 12, 9, 0, 0, 0, 0, time.Local)); got != -1 {
+		t.Errorf("missing date index = %d, want -1", got)
+	}
+}
