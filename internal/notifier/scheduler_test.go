@@ -424,3 +424,66 @@ var errBoom = &testError{}
 type testError struct{}
 
 func (e *testError) Error() string { return "boom" }
+
+func TestFinishInvokesPersist(t *testing.T) {
+	ns := newTestScheduler(time.Minute)
+	key := "d:evt"
+
+	called := 0
+	ns.finish(key, func() error { called++; return nil })
+	if called != 1 {
+		t.Fatalf("persist must be called exactly once on success, got %d", called)
+	}
+	if !ns.canAttempt(key, time.Now()) {
+		t.Fatalf("successful finish should leave key attemptable")
+	}
+
+	called = 0
+	ns.finish(key, func() error { called++; return errBoom })
+	if called != 1 {
+		t.Fatalf("persist must be called exactly once on failure, got %d", called)
+	}
+	if ns.canAttempt(key, time.Now().Add(24*time.Hour)) {
+		t.Fatalf("persist failure must suppress further attempts")
+	}
+}
+
+func TestFailPersistsOnlyOnGiveUp(t *testing.T) {
+	ns := newTestScheduler(time.Minute)
+	key := "r:evt:0"
+
+	persistCalls := 0
+	persist := func() error { persistCalls++; return nil }
+
+	for i := 1; i < maxNotificationAttempts; i++ {
+		ns.fail(key, persist)
+	}
+	if persistCalls != 0 {
+		t.Fatalf("must not persist before give-up, got %d calls", persistCalls)
+	}
+	if !ns.canAttempt(key, time.Now().Add(24*time.Hour)) {
+		t.Fatalf("before give-up the key should not be permanently blocked")
+	}
+
+	ns.fail(key, persist)
+	if persistCalls != 1 {
+		t.Fatalf("must persist exactly once on give-up, got %d calls", persistCalls)
+	}
+	if ns.canAttempt(key, time.Now().Add(24*time.Hour)) {
+		t.Fatalf("given-up key must be blocked forever")
+	}
+}
+
+func TestBackoffCappedAtMax(t *testing.T) {
+	ns := newTestScheduler(time.Hour)
+	key := "r:evt:1"
+	now := time.Now()
+
+	ns.markFailure(key, now)
+	if ns.canAttempt(key, now.Add(29*time.Minute)) {
+		t.Fatalf("should still be in backoff before the cap")
+	}
+	if !ns.canAttempt(key, now.Add(31*time.Minute)) {
+		t.Fatalf("should be attemptable after the capped backoff")
+	}
+}
