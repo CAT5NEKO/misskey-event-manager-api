@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -229,20 +230,110 @@ func TestBuildEventListQuery_FilterStatusOnlyWithoutFilter(t *testing.T) {
 }
 
 func TestEventListFilterSQL(t *testing.T) {
-	activeWant := " AND e.status = 'active' AND (" + eventEffectiveExpiryAliased + " IS NULL OR " + eventEffectiveExpiryAliased + " > NOW())"
-	if got := eventListFilterSQL("active"); got != activeWant {
-		t.Errorf("active filter = %q, want %q", got, activeWant)
+	aliasedFragments := []string{
+		"CASE WHEN e.schedule_mode = 'ambiguous' AND e.finalized_at IS NULL THEN NULL",
+		"WHEN e.schedule_mode = 'ambiguous' AND e.finalized_at IS NOT NULL THEN e.event_date",
+		"ELSE COALESCE(e.deadline, e.event_date) END",
 	}
-	pastWant := " AND (e.status IN ('completed', 'cancelled') OR (e.status = 'active' AND " + eventEffectiveExpiryAliased + " IS NOT NULL AND " + eventEffectiveExpiryAliased + " <= NOW()))"
-	if got := eventListFilterSQL("past"); got != pastWant {
-		t.Errorf("past filter = %q, want %q", got, pastWant)
+
+	t.Run("active", func(t *testing.T) {
+		got := eventListFilterSQL("active")
+		required := append([]string{
+			"e.status = 'active'",
+			"IS NULL OR",
+			"> NOW()",
+		}, aliasedFragments...)
+		for _, frag := range required {
+			if !strings.Contains(got, frag) {
+				t.Errorf("active filter missing %q; got %q", frag, got)
+			}
+		}
+		if strings.Contains(got, "<= NOW()") {
+			t.Errorf("active filter must use '> NOW()', got %q", got)
+		}
+	})
+
+	t.Run("past", func(t *testing.T) {
+		got := eventListFilterSQL("past")
+		required := append([]string{
+			"e.status IN ('completed', 'cancelled')",
+			"e.status = 'active'",
+			"IS NOT NULL",
+			"<= NOW()",
+		}, aliasedFragments...)
+		for _, frag := range required {
+			if !strings.Contains(got, frag) {
+				t.Errorf("past filter missing %q; got %q", frag, got)
+			}
+		}
+	})
+
+	for _, f := range []string{"unknown", ""} {
+		if got := eventListFilterSQL(f); got != "" {
+			t.Errorf("eventListFilterSQL(%q) = %q, want empty", f, got)
+		}
 	}
-	if got := eventListFilterSQL("unknown"); got != "" {
-		t.Errorf("unknown filter = %q, want empty string", got)
+}
+
+func TestEventEffectiveExpiryConstant(t *testing.T) {
+	// Used by MarkExpired / CountActiveByUser; must be unaliased and encode the same rule.
+	if strings.Contains(eventEffectiveExpiry, "e.") {
+		t.Errorf("unaliased expiry constant must not reference table alias e.: %q", eventEffectiveExpiry)
 	}
-	if got := eventListFilterSQL(""); got != "" {
-		t.Errorf("empty filter = %q, want empty string", got)
+	for _, frag := range []string{
+		"CASE WHEN schedule_mode = 'ambiguous' AND finalized_at IS NULL THEN NULL",
+		"WHEN schedule_mode = 'ambiguous' AND finalized_at IS NOT NULL THEN event_date",
+		"ELSE COALESCE(deadline, event_date) END",
+	} {
+		if !strings.Contains(eventEffectiveExpiry, frag) {
+			t.Errorf("unaliased expiry constant missing %q: %q", frag, eventEffectiveExpiry)
+		}
 	}
+}
+
+func TestEventListFilterAppliedToBothStatements(t *testing.T) {
+	userID := testUserID()
+	for _, filter := range []string{"active", "past"} {
+		want := eventListFilterSQL(filter)
+		for _, participating := range []bool{true, false} {
+			q := buildEventListQuery("", filter, userID, participating, 10, 0)
+			if !strings.Contains(q.countSQL, want) {
+				t.Errorf("filter %q (participating=%v): countSQL missing filter; SQL=%s", filter, participating, q.countSQL)
+			}
+			if !strings.Contains(q.querySQL, want) {
+				t.Errorf("filter %q (participating=%v): querySQL missing filter; SQL=%s", filter, participating, q.querySQL)
+			}
+		}
+	}
+}
+
+func TestBuildEventListQueryJoinAndLinkOnly(t *testing.T) {
+	userID := testUserID()
+
+	t.Run("participating joins participants and ignores link_only", func(t *testing.T) {
+		q := buildEventListQuery("", "", userID, true, 10, 0)
+		if !strings.Contains(q.querySQL, "INNER JOIN event_participants") {
+			t.Errorf("participating query must join event_participants: %s", q.querySQL)
+		}
+		if strings.Contains(q.querySQL, "e.link_only = FALSE") {
+			t.Errorf("participating query must not filter link_only: %s", q.querySQL)
+		}
+	})
+
+	t.Run("non-participating hides link-only events from others", func(t *testing.T) {
+		q := buildEventListQuery("", "", userID, false, 10, 0)
+		if strings.Contains(q.querySQL, "INNER JOIN event_participants") {
+			t.Errorf("non-participating query must not join event_participants: %s", q.querySQL)
+		}
+		for _, sql := range []string{q.countSQL, q.querySQL} {
+			if !strings.Contains(sql, "e.link_only = FALSE") {
+				t.Errorf("non-participating SQL missing link_only guard: %s", sql)
+			}
+			if !strings.Contains(sql, "e.creator_id = $") {
+				t.Errorf("non-participating SQL missing creator exception: %s", sql)
+			}
+		}
+	})
 }
 
 func TestBuildEventListQuery_LimitOffsetPlaceholders(t *testing.T) {

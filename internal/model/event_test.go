@@ -2,7 +2,9 @@ package model
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
+	"time"
 )
 
 func TestUpdateEventInputPresence(t *testing.T) {
@@ -36,6 +38,7 @@ func TestCreateEventInputPresence(t *testing.T) {
 	allFields := []string{
 		"title", "description", "location", "notes",
 		"event_date", "deadline", "notification_timing", "link_only",
+		"schedule_mode", "candidate_dates", "marks",
 	}
 
 	t.Run("omitted keys are absent", func(t *testing.T) {
@@ -57,7 +60,7 @@ func TestCreateEventInputPresence(t *testing.T) {
 	})
 
 	t.Run("explicit null is present with nil value", func(t *testing.T) {
-		payload := `{"description":null,"location":null,"notes":null,"event_date":null,"deadline":null,"notification_timing":null,"link_only":null}`
+		payload := `{"description":null,"location":null,"notes":null,"event_date":null,"deadline":null,"notification_timing":null,"link_only":null,"schedule_mode":null,"candidate_dates":null,"marks":null}`
 		var in CreateEventInput
 		if err := json.Unmarshal([]byte(payload), &in); err != nil {
 			t.Fatalf("unmarshal: %v", err)
@@ -65,6 +68,7 @@ func TestCreateEventInputPresence(t *testing.T) {
 		for _, f := range []string{
 			"description", "location", "notes", "event_date",
 			"deadline", "notification_timing", "link_only",
+			"schedule_mode", "candidate_dates", "marks",
 		} {
 			if !in.Has(f) {
 				t.Errorf("explicit null %q must be present", f)
@@ -189,4 +193,87 @@ func TestUpdateEventInputPresenceExtended(t *testing.T) {
 			t.Errorf("notification_timing = %v, want empty slice", *in.NotificationTiming)
 		}
 	})
+}
+
+func TestCreateEventInputDecodesValues(t *testing.T) {
+	payload := `{
+		"title":"t","description":"d","location":"loc","notes":"n",
+		"event_date":"2026-12-01T10:00:00Z","deadline":"2026-11-30T10:00:00Z",
+		"notification_timing":[60,1440],"link_only":true,
+		"schedule_mode":"ambiguous",
+		"candidate_dates":["2026-12-01","2026-12-02"],
+		"marks":["o",""]
+	}`
+	var in CreateEventInput
+	if err := json.Unmarshal([]byte(payload), &in); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if in.Title != "t" {
+		t.Errorf("title = %q", in.Title)
+	}
+	if in.Description == nil || *in.Description != "d" {
+		t.Errorf("description = %v", in.Description)
+	}
+	if in.Location == nil || *in.Location != "loc" {
+		t.Errorf("location = %v", in.Location)
+	}
+	if in.Notes == nil || *in.Notes != "n" {
+		t.Errorf("notes = %v", in.Notes)
+	}
+	wantEvent := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	if in.EventDate == nil || !in.EventDate.Equal(wantEvent) {
+		t.Errorf("event_date = %v, want %v", in.EventDate, wantEvent)
+	}
+	wantDeadline := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	if in.Deadline == nil || !in.Deadline.Equal(wantDeadline) {
+		t.Errorf("deadline = %v, want %v", in.Deadline, wantDeadline)
+	}
+	if !reflect.DeepEqual(in.NotificationTiming, []int{60, 1440}) {
+		t.Errorf("notification_timing = %v", in.NotificationTiming)
+	}
+	if in.LinkOnly == nil || !*in.LinkOnly {
+		t.Errorf("link_only = %v, want true", in.LinkOnly)
+	}
+	if in.ScheduleMode != "ambiguous" {
+		t.Errorf("schedule_mode = %q", in.ScheduleMode)
+	}
+	if !reflect.DeepEqual(in.CandidateDates, []string{"2026-12-01", "2026-12-02"}) {
+		t.Errorf("candidate_dates = %v", in.CandidateDates)
+	}
+	if !reflect.DeepEqual(in.Marks, []string{"o", ""}) {
+		t.Errorf("marks = %v", in.Marks)
+	}
+	for _, f := range []string{"schedule_mode", "candidate_dates", "marks"} {
+		if !in.Has(f) {
+			t.Errorf("%q should be present", f)
+		}
+	}
+}
+
+func TestUpdateEventInputDecodesValues(t *testing.T) {
+	payload := `{
+		"title":"t2","description":"d2","location":"loc2","notes":"n2",
+		"event_date":"2026-12-02T10:00:00Z","deadline":"2026-12-01T10:00:00Z",
+		"notification_timing":[30],"status":"completed","link_only":false
+	}`
+	var in UpdateEventInput
+	if err := json.Unmarshal([]byte(payload), &in); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if in.Title == nil || *in.Title != "t2" {
+		t.Errorf("title = %v", in.Title)
+	}
+	if in.Status == nil || *in.Status != "completed" {
+		t.Errorf("status = %v", in.Status)
+	}
+	if in.LinkOnly == nil || *in.LinkOnly {
+		t.Errorf("link_only = %v, want false", in.LinkOnly)
+	}
+	if in.NotificationTiming == nil || !reflect.DeepEqual(*in.NotificationTiming, []int{30}) {
+		t.Errorf("notification_timing = %v", in.NotificationTiming)
+	}
+	wantDeadline := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	if in.Deadline == nil || !in.Deadline.Equal(wantDeadline) {
+		t.Errorf("deadline = %v", in.Deadline)
+	}
 }

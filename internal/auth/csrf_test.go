@@ -1,8 +1,11 @@
 package auth
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
-func TestCSRFGenerateAndValidate(t *testing.T) {
+func TestCSRFValidateCorrectTokenIsSingleUse(t *testing.T) {
 	store := NewCSRFStore()
 	const session = "session-1"
 
@@ -10,41 +13,50 @@ func TestCSRFGenerateAndValidate(t *testing.T) {
 	if token == "" {
 		t.Fatal("Generate returned empty token")
 	}
+	if !store.Validate(session, token) {
+		t.Fatal("Validate returned false for correct token")
+	}
+	if store.Validate(session, token) {
+		t.Fatal("second Validate returned true; token should be single-use")
+	}
+}
 
-	t.Run("correct token validates", func(t *testing.T) {
-		if !store.Validate(session, token) {
-			t.Fatal("Validate returned false for correct token")
-		}
-	})
+func TestCSRFWrongTokenDoesNotConsumeValidToken(t *testing.T) {
+	store := NewCSRFStore()
+	const session = "session-2"
 
-	t.Run("token cannot be reused after successful validation", func(t *testing.T) {
-		if store.Validate(session, token) {
-			t.Fatal("second Validate returned true; token should be single-use")
-		}
-	})
+	token := store.Generate(session)
+	if store.Validate(session, "not-the-token") {
+		t.Fatal("Validate returned true for wrong token")
+	}
+	// A failed attempt must not delete the entry; the real token must still work.
+	if !store.Validate(session, token) {
+		t.Fatal("valid token was consumed by a failed attempt")
+	}
+}
 
-	t.Run("wrong token fails", func(t *testing.T) {
-		if store.Validate(session, "not-the-token") {
-			t.Fatal("Validate returned true for wrong token")
-		}
-	})
+func TestCSRFWrongSessionFails(t *testing.T) {
+	store := NewCSRFStore()
 
-	t.Run("wrong session fails", func(t *testing.T) {
-		if store.Validate("other-session", token) {
-			t.Fatal("Validate returned true for wrong session")
-		}
-	})
+	tokenA := store.Generate("session-A")
+	if store.Validate("session-B", tokenA) {
+		t.Fatal("token for session A validated against session B")
+	}
+	if !store.Validate("session-A", tokenA) {
+		t.Fatal("valid token for session A should still validate")
+	}
+}
 
-	t.Run("unknown session fails", func(t *testing.T) {
-		if store.Validate("never-seen", token) {
-			t.Fatal("Validate returned true for unknown session")
-		}
-	})
+func TestCSRFUnknownSessionFails(t *testing.T) {
+	store := NewCSRFStore()
+	if store.Validate("never-seen", "whatever") {
+		t.Fatal("Validate returned true for unknown session")
+	}
 }
 
 func TestCSRFRegenerateReplacesToken(t *testing.T) {
 	store := NewCSRFStore()
-	const session = "session-1"
+	const session = "session-regen"
 
 	first := store.Generate(session)
 	second := store.Generate(session)
@@ -62,7 +74,7 @@ func TestCSRFRegenerateReplacesToken(t *testing.T) {
 
 func TestCSRFRemove(t *testing.T) {
 	store := NewCSRFStore()
-	const session = "session-1"
+	const session = "session-remove"
 
 	token := store.Generate(session)
 	store.Remove(session)
@@ -71,23 +83,21 @@ func TestCSRFRemove(t *testing.T) {
 	}
 }
 
-func TestCSRFValidateIsSingleUse(t *testing.T) {
+func TestCSRFExpiredTokenRejectedAndDeleted(t *testing.T) {
 	store := NewCSRFStore()
-	const session = "session-single-use"
+	const session = "session-expired"
 
-	token := store.Generate(session)
-	if !store.Validate(session, token) {
-		t.Fatal("first Validate returned false for fresh token")
-	}
-	if store.Validate(session, token) {
-		t.Fatal("second Validate returned true; token should be single-use")
-	}
+	store.mu.Lock()
+	store.tokens[session] = csrfEntry{Token: "tok", SessionID: session, ExpiresAt: time.Now().Add(-time.Second)}
+	store.mu.Unlock()
 
-	fresh := store.Generate(session)
-	if fresh == token {
-		t.Fatal("regenerated token should differ from the consumed token")
+	if store.Validate(session, "tok") {
+		t.Fatal("expired token validated")
 	}
-	if !store.Validate(session, fresh) {
-		t.Fatal("freshly generated token should validate")
+	store.mu.RLock()
+	_, stillThere := store.tokens[session]
+	store.mu.RUnlock()
+	if stillThere {
+		t.Fatal("expired token entry must be deleted on validation")
 	}
 }

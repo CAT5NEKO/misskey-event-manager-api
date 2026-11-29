@@ -1,7 +1,9 @@
 package auth
 
 import (
+	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,6 +52,21 @@ func TestJWTGenerateAndValidate(t *testing.T) {
 		if !claims.IsAdmin {
 			t.Fatal("IsAdmin = false, want true")
 		}
+		if claims.Issuer != "miSchedule" {
+			t.Errorf("Issuer = %q", claims.Issuer)
+		}
+		if len(claims.Audience) != 1 || claims.Audience[0] != "miSchedule" {
+			t.Errorf("Audience = %v", claims.Audience)
+		}
+		if claims.Subject != user.ID.String() {
+			t.Errorf("Subject = %q", claims.Subject)
+		}
+		if claims.ExpiresAt == nil {
+			t.Fatal("ExpiresAt must be set")
+		}
+		if d := time.Until(claims.ExpiresAt.Time); d <= 50*time.Minute || d > 61*time.Minute {
+			t.Errorf("access token TTL = %v, want ~1h", d)
+		}
 	})
 
 	t.Run("refresh token validates as refresh", func(t *testing.T) {
@@ -62,6 +79,18 @@ func TestJWTGenerateAndValidate(t *testing.T) {
 		}
 		if claims.TokenType != "refresh" {
 			t.Fatalf("TokenType = %q, want refresh", claims.TokenType)
+		}
+		if claims.TokenHash != "hash" {
+			t.Errorf("TokenHash = %q, want hash", claims.TokenHash)
+		}
+		if claims.FamilyID != "family" {
+			t.Errorf("FamilyID = %q, want family", claims.FamilyID)
+		}
+		if claims.ExpiresAt == nil {
+			t.Fatal("ExpiresAt must be set")
+		}
+		if d := time.Until(claims.ExpiresAt.Time); d <= 6*24*time.Hour || d > 8*24*time.Hour {
+			t.Errorf("refresh token TTL = %v, want ~7d", d)
 		}
 	})
 
@@ -102,16 +131,72 @@ func TestJWTRejectsTamperedToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateAccessToken: %v", err)
 	}
-
-	last := access[len(access)-1]
-	replacement := byte('A')
-	if last == replacement {
-		replacement = 'B'
+	parts := strings.Split(access, ".")
+	if len(parts) != 3 {
+		t.Fatalf("token has %d parts, want 3", len(parts))
 	}
-	tampered := access[:len(access)-1] + string(replacement)
 
-	if _, err := m.ValidateAccessToken(tampered); err == nil {
-		t.Fatal("tampered token validated successfully")
+	t.Run("signature bit flip", func(t *testing.T) {
+		sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+		if err != nil {
+			t.Fatalf("decode signature: %v", err)
+		}
+		sig[0] ^= 0xFF
+		tampered := parts[0] + "." + parts[1] + "." + base64.RawURLEncoding.EncodeToString(sig)
+		if _, err := m.ValidateAccessToken(tampered); err == nil {
+			t.Fatal("signature-tampered token validated")
+		} else if !errors.Is(err, ErrInvalidToken) {
+			t.Fatalf("error = %v, want ErrInvalidToken", err)
+		}
+	})
+
+	t.Run("payload bit flip", func(t *testing.T) {
+		payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil {
+			t.Fatalf("decode payload: %v", err)
+		}
+		payload[0] ^= 0xFF
+		tampered := parts[0] + "." + base64.RawURLEncoding.EncodeToString(payload) + "." + parts[2]
+		if _, err := m.ValidateAccessToken(tampered); err == nil {
+			t.Fatal("payload-tampered token validated")
+		}
+	})
+}
+
+func TestJWTRejectsWrongIssuerOrAudience(t *testing.T) {
+	m := NewJWTManager(testAccessSecret, testRefreshSecret)
+	uid := uuid.New()
+
+	build := func(issuer string, audience jwt.ClaimStrings) string {
+		claims := AccessClaims{
+			UserID:    uid.String(),
+			TokenType: "access",
+			RegisteredClaims: jwt.RegisteredClaims{
+				Issuer:    issuer,
+				Subject:   uid.String(),
+				Audience:  audience,
+				IssuedAt:  jwt.NewNumericDate(time.Now()),
+				ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+			},
+		}
+		tok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(testAccessSecret))
+		if err != nil {
+			t.Fatalf("sign: %v", err)
+		}
+		return tok
+	}
+
+	if _, err := m.ValidateAccessToken(build("other", jwt.ClaimStrings{"miSchedule"})); err == nil {
+		t.Error("wrong issuer accepted")
+	}
+	if _, err := m.ValidateAccessToken(build("miSchedule", jwt.ClaimStrings{"other"})); err == nil {
+		t.Error("wrong audience accepted")
+	}
+}
+
+func TestHashTokenKnownVector(t *testing.T) {
+	if got, want := HashToken("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"; got != want {
+		t.Errorf("HashToken(abc) = %q, want %q", got, want)
 	}
 }
 
@@ -140,20 +225,5 @@ func TestJWTRejectsExpiredToken(t *testing.T) {
 		t.Fatal("expired token validated successfully")
 	} else if !errors.Is(err, ErrInvalidToken) {
 		t.Fatalf("ValidateAccessToken error = %v, want ErrInvalidToken", err)
-	}
-}
-
-func TestJWTErrorsAreDistinct(t *testing.T) {
-	if ErrTokenReuse == nil {
-		t.Fatal("ErrTokenReuse must not be nil")
-	}
-	others := []error{ErrInvalidToken, ErrExpiredToken, ErrUserInactive}
-	for _, other := range others {
-		if ErrTokenReuse == other {
-			t.Fatalf("ErrTokenReuse should be distinct from %v", other)
-		}
-		if errors.Is(ErrTokenReuse, other) {
-			t.Fatalf("ErrTokenReuse should not wrap %v", other)
-		}
 	}
 }

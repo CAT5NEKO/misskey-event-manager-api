@@ -4,6 +4,7 @@ import (
 	"errors"
 	"reflect"
 	"testing"
+	"time"
 
 	"miSchedule/internal/model"
 )
@@ -48,10 +49,13 @@ func TestNormalizeCandidateDates(t *testing.T) {
 	}{
 		{"single", []string{"2026-12-03"}, []string{"2026-12-03"}, false},
 		{"preserves input order", []string{"2026-12-05", "2026-12-03"}, []string{"2026-12-05", "2026-12-03"}, false},
+		{"exactly seven accepted", []string{"2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"}, []string{"2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"}, false},
 		{"rejects duplicates", []string{"2026-12-03", "2026-12-03"}, nil, true},
 		{"empty rejected", []string{}, nil, true},
 		{"over seven rejected", []string{"2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"}, nil, true},
 		{"invalid format", []string{"12/03/2026"}, nil, true},
+		{"calendar-invalid date", []string{"2026-02-30"}, nil, true},
+		{"wrong zero-padding", []string{"2026-1-1"}, nil, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -92,11 +96,65 @@ func TestNormalizeMarks(t *testing.T) {
 		t.Errorf("marks = %v", got)
 	}
 
+	if got, err := normalizeMarks([]string{}, 0); err != nil || len(got) != 0 {
+		t.Errorf("n=0: got %v err %v, want empty slice", got, err)
+	}
+	if _, err := normalizeMarks([]string{}, 2); err == nil {
+		t.Errorf("non-nil empty with n>0 must be a length-mismatch error")
+	}
 	if _, err := normalizeMarks([]string{"o"}, 3); err == nil {
 		t.Errorf("expected length mismatch error")
 	}
-	if _, err := normalizeMarks([]string{"o", "t", "bad"}, 3); err == nil {
-		t.Errorf("expected invalid mark error")
+	got, err = normalizeMarks([]string{"", "o", ""}, 3)
+	if err != nil {
+		t.Fatalf("unexpected error for valid list with empty marks: %v", err)
+	}
+	if !reflect.DeepEqual(got, []string{"", "o", ""}) {
+		t.Errorf("got %v, want explicit empty marks preserved", got)
+	}
+	if _, err := normalizeMarks([]string{"o", "bad", "x"}, 3); err == nil {
+		t.Errorf("expected invalid marker at non-final index to error")
+	}
+}
+
+func TestAllCandidateDatesFuture(t *testing.T) {
+	iso := func(d time.Time) string { return d.Format("2006-01-02") }
+	now := time.Now()
+	yesterday := iso(now.AddDate(0, 0, -1))
+	today := iso(now)
+	tomorrow := iso(now.AddDate(0, 0, 1))
+	dayAfter := iso(now.AddDate(0, 0, 2))
+
+	cases := []struct {
+		name string
+		in   []string
+		want bool
+	}{
+		{"all future", []string{tomorrow, dayAfter}, true},
+		{"today is not future", []string{today}, false},
+		{"yesterday rejected", []string{yesterday}, false},
+		{"mixed rejected", []string{tomorrow, yesterday}, false},
+		{"empty is vacuously true", []string{}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := allCandidateDatesFuture(c.in); got != c.want {
+				t.Errorf("allCandidateDatesFuture(%v) = %v, want %v", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+func TestValidCandidateDate(t *testing.T) {
+	for _, ok := range []string{"2026-12-01", "2026-02-28"} {
+		if !validCandidateDate(ok) {
+			t.Errorf("validCandidateDate(%q) = false, want true", ok)
+		}
+	}
+	for _, bad := range []string{"2026-02-30", "2026-1-1", "2026/12/01", "", "2026-13-01"} {
+		if validCandidateDate(bad) {
+			t.Errorf("validCandidateDate(%q) = true, want false", bad)
+		}
 	}
 }
 
@@ -131,6 +189,30 @@ func TestBestDates(t *testing.T) {
 			marks:      [][]string{},
 			want:       nil,
 		},
+		{
+			name:       "empty candidates returns nil",
+			candidates: []string{},
+			marks:      [][]string{{"o"}},
+			want:       nil,
+		},
+		{
+			name:       "short marks row counts only provided indices",
+			candidates: []string{"2026-12-01", "2026-12-02"},
+			marks:      [][]string{{"o"}},
+			want:       []string{"2026-12-01"},
+		},
+		{
+			name:       "maybe 0.5 loses to yes 1.0",
+			candidates: []string{"2026-12-01", "2026-12-02"},
+			marks:      [][]string{{"t", "o"}},
+			want:       []string{"2026-12-02"},
+		},
+		{
+			name:       "mixed no and unset with a positive winner",
+			candidates: []string{"2026-12-01", "2026-12-02"},
+			marks:      [][]string{{"x", ""}, {"", "o"}},
+			want:       []string{"2026-12-02"},
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -144,10 +226,21 @@ func TestBestDates(t *testing.T) {
 
 func TestCandidateDateIndex(t *testing.T) {
 	dates := []string{"2026-12-01", "2026-12-02", "2026-12-03"}
-	if got := candidateDateIndex(dates, "2026-12-02"); got != 1 {
-		t.Errorf("index = %d, want 1", got)
+	cases := []struct {
+		target string
+		want   int
+	}{
+		{"2026-12-01", 0},
+		{"2026-12-02", 1},
+		{"2026-12-03", 2},
+		{"2026-12-09", -1},
 	}
-	if got := candidateDateIndex(dates, "2026-12-09"); got != -1 {
-		t.Errorf("index = %d, want -1", got)
+	for _, c := range cases {
+		if got := candidateDateIndex(dates, c.target); got != c.want {
+			t.Errorf("candidateDateIndex(%q) = %d, want %d", c.target, got, c.want)
+		}
+	}
+	if got := candidateDateIndex(nil, "2026-12-01"); got != -1 {
+		t.Errorf("empty dates index = %d, want -1", got)
 	}
 }

@@ -101,12 +101,16 @@ func (s *SPA) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Write(s.base)
 }
 
+func escapeReplacement(s string) string {
+	return strings.ReplaceAll(s, "$", "$$")
+}
+
 func (s *SPA) writeInjected(w http.ResponseWriter, r *http.Request, title string) {
-	escaped := html.EscapeString(title)
+	escaped := escapeReplacement(html.EscapeString(title))
 	out := string(s.base)
 	out = metaTitleRe.ReplaceAllString(out, "<title>"+escaped+"</title>")
 	out = ogTitleRe.ReplaceAllString(out, "${1}"+escaped+"${2}")
-	out = ogDescRe.ReplaceAllString(out, "${1}"+OGPDescription+"${2}")
+	out = ogDescRe.ReplaceAllString(out, "${1}"+escapeReplacement(OGPDescription)+"${2}")
 	if u := AbsoluteURL(r); u != "" {
 		ogURL := `<meta property="og:url" content="` + html.EscapeString(u) + `">`
 		out = strings.Replace(out, "</head>", "\n  "+ogURL+"\n</head>", 1)

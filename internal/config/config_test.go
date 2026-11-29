@@ -40,11 +40,15 @@ func TestParseHostMap(t *testing.T) {
 
 	t.Run("ignores malformed entries", func(t *testing.T) {
 		got := parseHostMap("a=b,broken,c = d,=noKey,noValue=")
-		if got["a"] != "b" || got["c"] != "d" {
-			t.Fatalf("parseHostMap missing expected pairs: %#v", got)
+		want := map[string]string{"a": "b", "c": "d"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("parseHostMap = %#v, want %#v (malformed entries must be dropped)", got, want)
 		}
-		if _, ok := got["broken"]; ok {
-			t.Fatalf("parseHostMap should ignore entry without '=', got %#v", got)
+		if _, ok := got[""]; ok {
+			t.Fatalf("empty key must be dropped, got %#v", got)
+		}
+		if _, ok := got["noValue"]; ok {
+			t.Fatalf("empty value must be dropped, got %#v", got)
 		}
 	})
 
@@ -80,6 +84,20 @@ func TestGetEnvInt(t *testing.T) {
 			t.Fatalf("getEnvInt = %d, want fallback 42", got)
 		}
 	})
+
+	for _, v := range []string{"-5", "+5", "1.5"} {
+		t.Setenv("TEST_ENV_INT", v)
+		if got := getEnvInt("TEST_ENV_INT", 7); got != 7 {
+			t.Errorf("getEnvInt(%q) = %d, want fallback 7", v, got)
+		}
+	}
+
+	t.Run("zero is valid", func(t *testing.T) {
+		t.Setenv("TEST_ENV_INT", "0")
+		if got := getEnvInt("TEST_ENV_INT", 7); got != 0 {
+			t.Fatalf("getEnvInt(0) = %d, want 0", got)
+		}
+	})
 }
 
 func TestGetEnvBool(t *testing.T) {
@@ -101,6 +119,13 @@ func TestGetEnvBool(t *testing.T) {
 		}
 	})
 
+	for _, v := range []string{"0", "no", "off", "falsey"} {
+		t.Setenv("TEST_ENV_BOOL", v)
+		if getEnvBool("TEST_ENV_BOOL", true) {
+			t.Errorf("getEnvBool(%q) = true, want false", v)
+		}
+	}
+
 	t.Run("empty uses fallback", func(t *testing.T) {
 		t.Setenv("TEST_ENV_BOOL", "")
 		if !getEnvBool("TEST_ENV_BOOL", true) {
@@ -110,6 +135,56 @@ func TestGetEnvBool(t *testing.T) {
 			t.Fatal("getEnvBool(\"\") = true, want fallback false")
 		}
 	})
+}
+
+func TestConfigValidate(t *testing.T) {
+	base := func() *Config {
+		return &Config{
+			JWTSecret:        "access-secret",
+			JWTRefreshSecret: "refresh-secret",
+			EncryptionKey:    "0123456789abcdef0123456789abcdef",
+		}
+	}
+	cases := []struct {
+		name    string
+		mutate  func(*Config)
+		wantErr bool
+	}{
+		{"valid", func(c *Config) {}, false},
+		{"empty jwt secret", func(c *Config) { c.JWTSecret = "" }, true},
+		{"empty refresh secret", func(c *Config) { c.JWTRefreshSecret = "" }, true},
+		{"empty encryption key", func(c *Config) { c.EncryptionKey = "" }, true},
+		{"secrets equal", func(c *Config) { c.JWTRefreshSecret = c.JWTSecret }, true},
+		{"encryption key 15 chars", func(c *Config) { c.EncryptionKey = "0123456789abcde" }, true},
+		{"encryption key exactly 16", func(c *Config) { c.EncryptionKey = "0123456789abcdef" }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := base()
+			tc.mutate(cfg)
+			err := cfg.Validate()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Validate() err = %v, wantErr = %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoadDefaultsAndPublicURLTrim(t *testing.T) {
+	for _, k := range []string{"PUBLIC_URL", "NOTIFICATION_INTERVAL", "PORT", "ALLOWED_ORIGINS", "DATABASE_URL"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("PUBLIC_URL", "https://example.com/")
+	cfg := Load()
+	if cfg.PublicURL != "https://example.com" {
+		t.Errorf("PublicURL = %q, want trailing slash trimmed", cfg.PublicURL)
+	}
+	if cfg.NotificationInterval != 60 {
+		t.Errorf("NotificationInterval = %d, want default 60", cfg.NotificationInterval)
+	}
+	if cfg.Port != "8080" {
+		t.Errorf("Port = %q, want default 8080", cfg.Port)
+	}
 }
 
 func TestConfigResolveHost(t *testing.T) {

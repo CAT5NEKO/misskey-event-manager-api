@@ -41,6 +41,30 @@ func TestTimeArrayScanPreservesUnsetEntries(t *testing.T) {
 		if arr[1].IsZero() {
 			t.Errorf("Scan(%s): arr[1] must not be zero", src)
 		}
+		want := time.Date(2026, 11, 27, 0, 8, 55, 600006000, time.FixedZone("", 9*3600))
+		if !arr[1].Equal(want) {
+			t.Errorf("Scan(%s): arr[1] = %s, want %s", src, arr[1], want)
+		}
+	}
+}
+
+func TestTimeArrayScanQuotedNullBecomesZero(t *testing.T) {
+	var arr TimeArray
+	if err := arr.Scan([]byte(`{"NULL","2026-11-27 00:08:55.600006+09"}`)); err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	if len(arr) != 2 || !arr[0].IsZero() || arr[1].IsZero() {
+		t.Fatalf("got %v, want [zero, nonzero]", arr)
+	}
+}
+
+func TestTimeArrayScanUnsupportedTypeReturnsError(t *testing.T) {
+	arr := TimeArray{time.Date(2026, 11, 27, 0, 8, 55, 0, time.UTC)}
+	if err := arr.Scan(123); err == nil {
+		t.Fatalf("Scan(int) returned nil error, want error")
+	}
+	if len(arr) != 1 || !arr[0].Equal(time.Date(2026, 11, 27, 0, 8, 55, 0, time.UTC)) {
+		t.Errorf("receiver must be unchanged on unsupported type, got %v", arr)
 	}
 }
 
@@ -127,6 +151,9 @@ func TestTimeArrayScanEmptyArray(t *testing.T) {
 		}
 		if len(arr) != 0 {
 			t.Errorf("Scan(%q): len = %d, want 0", src, len(arr))
+		}
+		if arr != nil {
+			t.Errorf("Scan(%q): got %v, want nil (empty collapses to nil)", src, arr)
 		}
 	}
 }

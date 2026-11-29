@@ -155,9 +155,15 @@ func parseHostMap(s string) map[string]string {
 			continue
 		}
 		kv := strings.SplitN(p, "=", 2)
-		if len(kv) == 2 {
-			result[strings.TrimSpace(kv[0])] = strings.TrimSpace(kv[1])
+		if len(kv) != 2 {
+			continue
 		}
+		key := strings.TrimSpace(kv[0])
+		value := strings.TrimSpace(kv[1])
+		if key == "" || value == "" {
+			continue
+		}
+		result[key] = value
 	}
 	return result
 }

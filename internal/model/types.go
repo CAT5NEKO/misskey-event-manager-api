@@ -53,13 +53,12 @@ func (t *TimeArray) Scan(src interface{}) error {
 	parts := strings.Split(s, ",")
 	times := make([]time.Time, 0, len(parts))
 	for _, p := range parts {
-		p = strings.TrimSpace(p)
+		p = strings.Trim(strings.TrimSpace(p), `"`)
 		if p == "" || strings.EqualFold(p, "NULL") {
 			times = append(times, time.Time{})
 			continue
 		}
 
-		p = strings.Trim(p, `"`)
 		parsed, ok := parseTimeArrayValue(p)
 		if !ok {
 			return fmt.Errorf("TimeArray.Scan: cannot parse %q", p)

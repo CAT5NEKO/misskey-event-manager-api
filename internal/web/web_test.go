@@ -1,6 +1,7 @@
 package web
 
 import (
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -39,10 +40,16 @@ func newTestSPA(t *testing.T, get EventTitleGetter) *SPA {
 }
 
 func TestSPAInjectsEventOGP(t *testing.T) {
-	get := func(id uuid.UUID) (string, error) { return "パーティー<&>", nil }
+	var forwarded uuid.UUID
+	get := func(id uuid.UUID) (string, error) {
+		forwarded = id
+		return "パーティー$1B<&>", nil
+	}
 	spa := newTestSPA(t, get)
 
-	req := httptest.NewRequest("GET", "/events/"+uuid.NewString(), nil)
+	id := uuid.New()
+	req := httptest.NewRequest("GET", "/events/"+id.String(), nil)
+	req.Host = "example.com"
 	rec := httptest.NewRecorder()
 	spa.ServeHTTP(rec, req)
 
@@ -50,20 +57,76 @@ func TestSPAInjectsEventOGP(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
-	if !strings.Contains(body, "<title>パーティー&lt;&amp;&gt;</title>") {
-		t.Errorf("title not injected: %s", body)
+	if forwarded != id {
+		t.Errorf("getTitle received %v, want %v", forwarded, id)
 	}
-	if !strings.Contains(body, `property="og:title" content="パーティー&lt;&amp;&gt;"`) {
-		t.Errorf("og:title not injected: %s", body)
+	// "$1" must be literal, not a regexp group expansion.
+	escapedTitle := "パーティー$1B&lt;&amp;&gt;"
+	if !strings.Contains(body, "<title>"+escapedTitle+"</title>") {
+		t.Errorf("title not injected literally (regexp $-injection?): %s", body)
+	}
+	if strings.Contains(body, "<title>miSchedule</title>") {
+		t.Errorf("base title must be replaced: %s", body)
+	}
+	if !strings.Contains(body, `property="og:title" content="`+escapedTitle+`"`) {
+		t.Errorf("og:title not injected literally: %s", body)
 	}
 	if !strings.Contains(body, `property="og:description" content="`+OGPDescription+`"`) {
 		t.Errorf("og:description not injected: %s", body)
 	}
-	if !strings.Contains(body, `property="og:url" content="http://example.com/events/`) {
-		t.Errorf("og:url not injected: %s", body)
+	if !strings.Contains(body, `property="og:url" content="http://example.com/events/`+id.String()+`"`) {
+		t.Errorf("og:url not exactly injected: %s", body)
 	}
 	if !strings.Contains(body, `src="/assets/index-test.js"`) {
 		t.Errorf("base html mangled: %s", body)
+	}
+}
+
+func TestSPAEscapesForwardedHostInOGURL(t *testing.T) {
+	spa := newTestSPA(t, func(id uuid.UUID) (string, error) { return "t", nil })
+	req := httptest.NewRequest("GET", "/events/"+uuid.NewString(), nil)
+	req.Header.Set("X-Forwarded-Host", `evil"><script>`)
+	rec := httptest.NewRecorder()
+	spa.ServeHTTP(rec, req)
+
+	body := rec.Body.String()
+	if strings.Contains(body, `<script>`) {
+		t.Errorf("forwarded host must be HTML-escaped, got: %s", body)
+	}
+	if !strings.Contains(body, `content="http://evil&#34;&gt;&lt;script&gt;/`) {
+		// html.EscapeString escapes " to &#34; and < > to &lt;&gt;
+		t.Errorf("og:url not escaped as expected: %s", body)
+	}
+}
+
+func TestSPAPathBoundaries(t *testing.T) {
+	cases := []struct {
+		name       string
+		path       string
+		wantStatus int
+		wantTitle  bool
+	}{
+		{"api exact serves index", "/api", http.StatusOK, false},
+		{"api prefix without slash serves index", "/apiX", http.StatusOK, false},
+		{"api slash is 404", "/api/", http.StatusNotFound, false},
+		{"event with trailing slash is plain index", "/events/" + uuid.NewString() + "/", http.StatusOK, false},
+		{"event edit path is plain index", "/events/" + uuid.NewString() + "/edit", http.StatusOK, false},
+		{"canonical event path injects", "/events/" + uuid.NewString(), http.StatusOK, true},
+		{"uppercase hex event path injects", "/events/" + strings.ToUpper(uuid.NewString()), http.StatusOK, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			spa := newTestSPA(t, func(id uuid.UUID) (string, error) { return "EVENTTITLE", nil })
+			rec := httptest.NewRecorder()
+			spa.ServeHTTP(rec, httptest.NewRequest("GET", c.path, nil))
+			if rec.Code != c.wantStatus {
+				t.Fatalf("status = %d, want %d", rec.Code, c.wantStatus)
+			}
+			hasInjected := strings.Contains(rec.Body.String(), "<title>EVENTTITLE</title>")
+			if hasInjected != c.wantTitle {
+				t.Errorf("injected=%v, want %v; body=%s", hasInjected, c.wantTitle, rec.Body.String())
+			}
+		})
 	}
 }
 
@@ -97,18 +160,39 @@ func TestSPAUnknownAPIReturns404(t *testing.T) {
 }
 
 func TestAbsoluteURL(t *testing.T) {
-	r := httptest.NewRequest("GET", "/events/abc", nil)
-	r.Host = "example.com"
-	if got := AbsoluteURL(r); got != "http://example.com/events/abc" {
-		t.Fatalf("AbsoluteURL = %q", got)
+	cases := []struct {
+		name     string
+		host     string
+		tls      bool
+		fwdHost  string
+		fwdProto string
+		want     string
+	}{
+		{"plain http", "example.com", false, "", "", "http://example.com/events/abc"},
+		{"tls gives https", "example.com", true, "", "", "https://example.com/events/abc"},
+		{"forwarded proto https", "example.com", false, "", "https", "https://example.com/events/abc"},
+		{"forwarded proto ftp stays https", "example.com", false, "", "ftp", "https://example.com/events/abc"},
+		{"forwarded host without proto is http", "example.com", false, "app.netlify.app", "", "http://app.netlify.app/events/abc"},
+		{"forwarded host and proto", "example.com", false, "app.netlify.app", "https", "https://app.netlify.app/events/abc"},
+		{"empty host returns empty", "", false, "", "", ""},
 	}
-	r.Header.Set("X-Forwarded-Proto", "https")
-	if got := AbsoluteURL(r); got != "https://example.com/events/abc" {
-		t.Fatalf("AbsoluteURL with X-Forwarded-Proto = %q", got)
-	}
-	r.Header.Set("X-Forwarded-Host", "app.netlify.app")
-	if got := AbsoluteURL(r); got != "https://app.netlify.app/events/abc" {
-		t.Fatalf("AbsoluteURL with X-Forwarded-Host = %q", got)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := httptest.NewRequest("GET", "/events/abc?x=1", nil)
+			r.Host = c.host
+			if c.tls {
+				r.TLS = &tls.ConnectionState{}
+			}
+			if c.fwdHost != "" {
+				r.Header.Set("X-Forwarded-Host", c.fwdHost)
+			}
+			if c.fwdProto != "" {
+				r.Header.Set("X-Forwarded-Proto", c.fwdProto)
+			}
+			if got := AbsoluteURL(r); got != c.want {
+				t.Errorf("AbsoluteURL = %q, want %q", got, c.want)
+			}
+		})
 	}
 }
 

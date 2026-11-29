@@ -286,3 +286,21 @@ func TestValidationError(t *testing.T) {
 		t.Errorf("validation error should not match ErrEventNotFound")
 	}
 }
+
+func TestValidScheduleMode(t *testing.T) {
+	cases := []struct {
+		mode string
+		want bool
+	}{
+		{model.EventScheduleModeNormal, true},
+		{model.EventScheduleModeAmbiguous, true},
+		{"", false},
+		{"Normal", false},
+		{"ambig", false},
+	}
+	for _, c := range cases {
+		if got := validScheduleMode(c.mode); got != c.want {
+			t.Errorf("validScheduleMode(%q) = %v, want %v", c.mode, got, c.want)
+		}
+	}
+}
