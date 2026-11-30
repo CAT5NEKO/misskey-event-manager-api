@@ -7,6 +7,7 @@ import (
 	"log"
 	"time"
 
+	"miSchedule/internal/image"
 	"miSchedule/internal/model"
 	"miSchedule/internal/repository"
 
@@ -131,15 +132,57 @@ func NewEventService(
 	}
 }
 
-func (s *EventService) EventTitle(id uuid.UUID) (string, error) {
-	event, err := s.eventRepo.FindByID(id)
+func (s *EventService) OGPMeta(id uuid.UUID) (string, bool, time.Time, int, int, error) {
+	return s.eventRepo.FindOGPMeta(id)
+}
+
+func (s *EventService) SetEventImage(eventID uuid.UUID, userID uuid.UUID, isAdmin bool, raw []byte, ipAddress, userAgent string) error {
+	event, err := s.eventRepo.FindByID(eventID)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if event == nil {
-		return "", nil
+		return ErrEventNotFound
 	}
-	return event.Title, nil
+	if event.CreatorID != userID && !isAdmin {
+		return ErrPermissionDenied
+	}
+
+	sanitized, width, height, err := image.SanitizeOGP(raw)
+	if err != nil {
+		return err
+	}
+
+	if err := s.eventRepo.SetOGPImage(eventID, sanitized, width, height); err != nil {
+		return err
+	}
+
+	s.logAudit(userID, "event.image.set", "event", &eventID, ipAddress, userAgent, nil)
+	return nil
+}
+
+func (s *EventService) DeleteEventImage(eventID uuid.UUID, userID uuid.UUID, isAdmin bool, ipAddress, userAgent string) error {
+	event, err := s.eventRepo.FindByID(eventID)
+	if err != nil {
+		return err
+	}
+	if event == nil {
+		return ErrEventNotFound
+	}
+	if event.CreatorID != userID && !isAdmin {
+		return ErrPermissionDenied
+	}
+
+	if err := s.eventRepo.ClearOGPImage(eventID); err != nil {
+		return err
+	}
+
+	s.logAudit(userID, "event.image.delete", "event", &eventID, ipAddress, userAgent, nil)
+	return nil
+}
+
+func (s *EventService) GetEventImage(eventID uuid.UUID) ([]byte, error) {
+	return s.eventRepo.GetOGPImage(eventID)
 }
 
 func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID, ipAddress, userAgent string) (*model.Event, error) {

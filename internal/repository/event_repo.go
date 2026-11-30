@@ -46,13 +46,14 @@ func (r *EventRepo) FindByID(id uuid.UUID) (*model.Event, error) {
 	err := r.db.QueryRow(
 		`SELECT id, creator_id, title, description, location, notes, event_date, deadline,
 		 notification_timing, notified_at, status, link_only, schedule_mode, candidate_dates,
-		 finalized_at, decision_notified_at, finalize_notified_at, created_at, updated_at
+		 finalized_at, decision_notified_at, finalize_notified_at, created_at, updated_at,
+		 ogp_image IS NOT NULL AS has_ogp_image
 		FROM events WHERE id = $1`, id,
 	).Scan(&event.ID, &event.CreatorID, &event.Title, &event.Description, &event.Location,
 		&event.Notes, &event.EventDate, &event.Deadline, pq.Array(&notifTiming),
 		&event.NotifiedAt, &event.Status, &event.LinkOnly, &event.ScheduleMode,
 		&event.CandidateDates, &event.FinalizedAt, &event.DecisionNotifiedAt,
-		&event.FinalizeNotifiedAt, &event.CreatedAt, &event.UpdatedAt)
+		&event.FinalizeNotifiedAt, &event.CreatedAt, &event.UpdatedAt, &event.HasOGPImage)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -64,6 +65,52 @@ func (r *EventRepo) FindByID(id uuid.UUID) (*model.Event, error) {
 		event.NotificationTiming = append(event.NotificationTiming, int(n))
 	}
 	return event, nil
+}
+
+func (r *EventRepo) SetOGPImage(eventID uuid.UUID, img []byte, width, height int) error {
+	_, err := r.db.Exec(
+		`UPDATE events SET ogp_image = $1, ogp_image_width = $2, ogp_image_height = $3, updated_at = NOW() WHERE id = $4`,
+		img, width, height, eventID,
+	)
+	return err
+}
+
+func (r *EventRepo) GetOGPImage(eventID uuid.UUID) ([]byte, error) {
+	var img []byte
+	err := r.db.QueryRow(`SELECT ogp_image FROM events WHERE id = $1`, eventID).Scan(&img)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return img, nil
+}
+
+func (r *EventRepo) ClearOGPImage(eventID uuid.UUID) error {
+	_, err := r.db.Exec(
+		`UPDATE events SET ogp_image = NULL, ogp_image_width = NULL, ogp_image_height = NULL, updated_at = NOW() WHERE id = $1`,
+		eventID,
+	)
+	return err
+}
+
+func (r *EventRepo) FindOGPMeta(id uuid.UUID) (string, bool, time.Time, int, int, error) {
+	var title string
+	var hasImage bool
+	var updatedAt time.Time
+	var width, height int
+	err := r.db.QueryRow(
+		`SELECT title, ogp_image IS NOT NULL, updated_at, COALESCE(ogp_image_width, 0), COALESCE(ogp_image_height, 0) FROM events WHERE id = $1`,
+		id,
+	).Scan(&title, &hasImage, &updatedAt, &width, &height)
+	if err == sql.ErrNoRows {
+		return "", false, time.Time{}, 0, 0, nil
+	}
+	if err != nil {
+		return "", false, time.Time{}, 0, 0, err
+	}
+	return title, hasImage, updatedAt, width, height, nil
 }
 
 type eventListQuery struct {

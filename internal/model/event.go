@@ -23,6 +23,7 @@ type Event struct {
 	LinkOnly           bool           `json:"link_only"`
 	ScheduleMode       string         `json:"schedule_mode"`
 	CandidateDates     pq.StringArray `json:"candidate_dates"`
+	HasOGPImage        bool           `json:"has_ogp_image,omitempty"`
 	FinalizedAt        *time.Time     `json:"finalized_at"`
 	DecisionNotifiedAt *time.Time     `json:"-"`
 	FinalizeNotifiedAt *time.Time     `json:"-"`

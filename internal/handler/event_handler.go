@@ -3,17 +3,17 @@ package handler
 import (
 	"encoding/json"
 	"errors"
-	"html/template"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"miSchedule/internal/image"
 	"miSchedule/internal/middleware"
 	"miSchedule/internal/model"
 	"miSchedule/internal/service"
-	"miSchedule/internal/web"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -285,52 +285,104 @@ func (h *EventHandler) Finalize(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, event)
 }
 
-var ogpTemplate = template.Must(template.New("ogp").Parse(`<!DOCTYPE html>
-<html lang="ja">
-<head>
-  <meta charset="UTF-8">
-  <meta property="og:title" content="{{.Title}} - {{.SiteName}}">
-  <meta property="og:description" content="{{.Description}}">
-  <meta property="og:type" content="article">
-  <meta property="og:url" content="{{.URL}}">
-  <meta property="og:site_name" content="{{.SiteName}}">
-  <meta name="twitter:card" content="summary">
-  <title>{{.Title}} - {{.SiteName}}</title>
-</head>
-<body>
-  <h1>{{.Title}}</h1>
-  <p>{{.Description}}</p>
-</body>
-</html>`))
+func (h *EventHandler) UploadImage(w http.ResponseWriter, r *http.Request) {
+	eventID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		respondError(w, http.StatusBadRequest, "イベントIDが不正です")
+		return
+	}
 
-type ogpData struct {
-	Title       string
-	Description string
-	URL         string
-	SiteName    string
+	userID, _ := middleware.GetUserID(r)
+	isAdmin := middleware.IsAdmin(r)
+
+	file, _, err := r.FormFile("image")
+	if err != nil {
+		if errors.Is(err, http.ErrMissingFile) {
+			respondError(w, http.StatusBadRequest, "画像ファイルを選択してください")
+			return
+		}
+		respondError(w, http.StatusRequestEntityTooLarge, "画像が大きすぎるか不正です")
+		return
+	}
+	defer file.Close()
+
+	raw, err := io.ReadAll(file)
+	if err != nil {
+		respondError(w, http.StatusRequestEntityTooLarge, "画像が大きすぎます")
+		return
+	}
+
+	ipAddress := middleware.GetIPAddress(r)
+	userAgent := r.UserAgent()
+
+	if err := h.eventService.SetEventImage(eventID, userID, isAdmin, raw, ipAddress, userAgent); err != nil {
+		handleImageError(w, err)
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]bool{"has_ogp_image": true})
 }
 
-func (h *EventHandler) GetOGP(w http.ResponseWriter, r *http.Request) {
+func (h *EventHandler) DeleteImage(w http.ResponseWriter, r *http.Request) {
+	eventID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		respondError(w, http.StatusBadRequest, "イベントIDが不正です")
+		return
+	}
+
+	userID, _ := middleware.GetUserID(r)
+	isAdmin := middleware.IsAdmin(r)
+	ipAddress := middleware.GetIPAddress(r)
+	userAgent := r.UserAgent()
+
+	if err := h.eventService.DeleteEventImage(eventID, userID, isAdmin, ipAddress, userAgent); err != nil {
+		handleImageError(w, err)
+		return
+	}
+
+	respondJSON(w, http.StatusOK, map[string]bool{"has_ogp_image": false})
+}
+
+func (h *EventHandler) GetOGPImage(w http.ResponseWriter, r *http.Request) {
 	eventID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		http.Error(w, "invalid event id", http.StatusBadRequest)
 		return
 	}
 
-	title, err := h.eventService.EventTitle(eventID)
-	if err != nil || title == "" {
-		http.Error(w, "event not found", http.StatusNotFound)
+	img, err := h.eventService.GetEventImage(eventID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(img) == 0 {
+		http.NotFound(w, r)
 		return
 	}
 
-	data := ogpData{
-		Title:       title,
-		Description: web.OGPDescription,
-		URL:         web.AbsoluteURL(r),
-		SiteName:    web.SiteName,
-	}
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	ogpTemplate.Execute(w, data)
+	w.Write(img)
+}
+
+func handleImageError(w http.ResponseWriter, err error) {
+	var ve *service.ValidationError
+	switch {
+	case errors.Is(err, service.ErrEventNotFound):
+		respondError(w, http.StatusNotFound, "イベントが見つかりません")
+	case errors.Is(err, service.ErrPermissionDenied):
+		respondError(w, http.StatusForbidden, "権限がありません")
+	case errors.Is(err, image.ErrUnsupportedFormat):
+		respondError(w, http.StatusBadRequest, "JPGまたはPNGのみアップロードできます")
+	case errors.Is(err, image.ErrTooLarge):
+		respondError(w, http.StatusRequestEntityTooLarge, "画像が大きすぎます")
+	case errors.Is(err, image.ErrInvalidImage), errors.Is(err, image.ErrEmptyImage):
+		respondError(w, http.StatusBadRequest, "画像が破損しているか不正です")
+	case errors.As(err, &ve):
+		respondError(w, http.StatusBadRequest, ve.Error())
+	default:
+		respondError(w, http.StatusInternalServerError, err.Error())
+	}
 }

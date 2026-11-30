@@ -15,6 +15,7 @@ import (
 	"miSchedule/internal/auth"
 	"miSchedule/internal/config"
 	"miSchedule/internal/handler"
+	"miSchedule/internal/image"
 	"miSchedule/internal/middleware"
 	"miSchedule/internal/notifier"
 	"miSchedule/internal/repository"
@@ -93,8 +94,12 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to init frontend assets: %v", err)
 	}
-	spa, err := web.NewSPA(assetsFS, func(id uuid.UUID) (string, error) {
-		return eventService.EventTitle(id)
+	spa, err := web.NewSPA(assetsFS, func(id uuid.UUID) (web.EventOGPMeta, error) {
+		title, hasImage, updatedAt, width, height, err := eventService.OGPMeta(id)
+		if err != nil {
+			return web.EventOGPMeta{}, err
+		}
+		return web.EventOGPMeta{Title: title, HasImage: hasImage, UpdatedAt: updatedAt, Width: width, Height: height}, nil
 	})
 	if err != nil {
 		log.Printf("warning: frontend not built (SPA serving disabled): %v", err)
@@ -115,7 +120,6 @@ func main() {
 	r.Use(chimw.RequestID)
 	r.Use(middleware.Recovery)
 	r.Use(middleware.Logger)
-	r.Use(middleware.BodyLimit(1 << 20))
 
 	allowedOrigins := cfg.AllowedOrigins
 	if cfg.IsDev() {
@@ -165,52 +169,65 @@ func main() {
 			w.Write([]byte(fmt.Sprintf(`{"allow_self_delete":%v}`, allowSelfDelete)))
 		})
 
-		r.Get("/ogp/events/{id}", eventHandler.GetOGP)
+		r.Get("/ogp/events/{id}/image", eventHandler.GetOGPImage)
 
-		r.Post("/auth/login", authHandler.Login)
-		r.Post("/auth/callback", authHandler.Callback)
-		r.Post("/auth/refresh", authHandler.Refresh)
+		r.Group(func(r chi.Router) {
+			r.Use(middleware.BodyLimit(1 << 20))
+			r.Post("/auth/login", authHandler.Login)
+			r.Post("/auth/callback", authHandler.Callback)
+			r.Post("/auth/refresh", authHandler.Refresh)
+		})
 
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.AuthMiddleware(jwtManager, userRepo))
 
-			r.Get("/auth/me", authHandler.Me)
-			r.Post("/auth/revoke", authHandler.Revoke)
-			r.Delete("/auth/account", authHandler.DeleteAccount)
+			r.Group(func(r chi.Router) {
+				r.Use(middleware.BodyLimit(1 << 20))
+				r.Get("/auth/me", authHandler.Me)
+				r.Post("/auth/revoke", authHandler.Revoke)
+				r.Delete("/auth/account", authHandler.DeleteAccount)
+			})
 
-			r.Get("/events", eventHandler.List)
-			r.Get("/events/remaining", eventHandler.GetLimitInfo)
-			r.Post("/events", eventHandler.Create)
-			r.Get("/events/{id}", eventHandler.Get)
-			r.Put("/events/{id}", eventHandler.Update)
-			r.Delete("/events/{id}", eventHandler.Delete)
-			r.Post("/events/{id}/join", eventHandler.Join)
-			r.Delete("/events/{id}/join", eventHandler.Leave)
-			r.Put("/events/{id}/join", eventHandler.Join)
-			r.Put("/events/{id}/availability", eventHandler.SaveAvailability)
-			r.Post("/events/{id}/finalize", eventHandler.Finalize)
+			r.With(middleware.BodyLimit(image.MaxInputBytes)).Post("/events/{id}/image", eventHandler.UploadImage)
+			r.Delete("/events/{id}/image", eventHandler.DeleteImage)
 
 			r.Group(func(r chi.Router) {
-				r.Use(middleware.AdminOnly)
-				r.Use(rateLimiter.AdminLimit)
+				r.Use(middleware.BodyLimit(1 << 20))
 
-				r.Get("/admin/instances", adminHandler.ListInstances)
-				r.Post("/admin/instances", adminHandler.AddInstance)
-				r.Put("/admin/instances/{id}", adminHandler.UpdateInstance)
-				r.Delete("/admin/instances/{id}", adminHandler.DeleteInstance)
+				r.Get("/events", eventHandler.List)
+				r.Get("/events/remaining", eventHandler.GetLimitInfo)
+				r.Post("/events", eventHandler.Create)
+				r.Get("/events/{id}", eventHandler.Get)
+				r.Put("/events/{id}", eventHandler.Update)
+				r.Delete("/events/{id}", eventHandler.Delete)
+				r.Post("/events/{id}/join", eventHandler.Join)
+				r.Delete("/events/{id}/join", eventHandler.Leave)
+				r.Put("/events/{id}/join", eventHandler.Join)
+				r.Put("/events/{id}/availability", eventHandler.SaveAvailability)
+				r.Post("/events/{id}/finalize", eventHandler.Finalize)
 
-				r.Get("/admin/users", adminHandler.ListUsers)
-				r.Get("/admin/users/{id}", adminHandler.GetUser)
-				r.Delete("/admin/users/{id}", adminHandler.DeleteUser)
-				r.Put("/admin/users/{id}/deactivate", adminHandler.DeactivateUser)
-				r.Put("/admin/users/{id}/activate", adminHandler.ActivateUser)
+				r.Group(func(r chi.Router) {
+					r.Use(middleware.AdminOnly)
+					r.Use(rateLimiter.AdminLimit)
 
-				r.Get("/admin/events", adminHandler.ListEvents)
-				r.Delete("/admin/events/{id}", adminHandler.DeleteEvent)
+					r.Get("/admin/instances", adminHandler.ListInstances)
+					r.Post("/admin/instances", adminHandler.AddInstance)
+					r.Put("/admin/instances/{id}", adminHandler.UpdateInstance)
+					r.Delete("/admin/instances/{id}", adminHandler.DeleteInstance)
 
-				r.Get("/admin/audit-logs", adminHandler.ListAuditLogs)
-				r.Get("/admin/settings", adminHandler.GetSettings)
-				r.Put("/admin/settings", adminHandler.UpdateSetting)
+					r.Get("/admin/users", adminHandler.ListUsers)
+					r.Get("/admin/users/{id}", adminHandler.GetUser)
+					r.Delete("/admin/users/{id}", adminHandler.DeleteUser)
+					r.Put("/admin/users/{id}/deactivate", adminHandler.DeactivateUser)
+					r.Put("/admin/users/{id}/activate", adminHandler.ActivateUser)
+
+					r.Get("/admin/events", adminHandler.ListEvents)
+					r.Delete("/admin/events/{id}", adminHandler.DeleteEvent)
+
+					r.Get("/admin/audit-logs", adminHandler.ListAuditLogs)
+					r.Get("/admin/settings", adminHandler.GetSettings)
+					r.Put("/admin/settings", adminHandler.UpdateSetting)
+				})
 			})
 		})
 	})

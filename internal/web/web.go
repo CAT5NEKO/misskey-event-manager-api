@@ -5,7 +5,9 @@ import (
 	"io/fs"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -17,16 +19,17 @@ const OGPDescription = "Misskeyユーザーと、スケジュールを共有し�
 var eventIDRe = regexp.MustCompile(`^/events/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$`)
 
 var (
-	metaTitleRe = regexp.MustCompile(`<title>.*?</title>`)
-	ogTitleRe   = regexp.MustCompile(`(<meta property="og:title" content=")[^"]*(")`)
-	ogDescRe    = regexp.MustCompile(`(<meta property="og:description" content=")[^"]*(")`)
+	metaTitleRe   = regexp.MustCompile(`<title>.*?</title>`)
+	ogTitleRe     = regexp.MustCompile(`(<meta property="og:title" content=")[^"]*(")`)
+	ogDescRe      = regexp.MustCompile(`(<meta property="og:description" content=")[^"]*(")`)
+	twitterCardRe = regexp.MustCompile(`(<meta name="twitter:card" content=")[^"]*(")`)
 )
 
 // AbsoluteURL builds an absolute URL useful for og:url. Returns "" when the
 // request Host is unavailable. It honors X-Forwarded-Proto / X-Forwarded-Host
 // so that a reverse proxy or a CDN edge (e.g. Netlify) can force the public
 // origin.
-func AbsoluteURL(r *http.Request) string {
+func origin(r *http.Request) string {
 	host := r.Header.Get("X-Forwarded-Host")
 	if host == "" {
 		host = r.Host
@@ -40,23 +43,39 @@ func AbsoluteURL(r *http.Request) string {
 	} else if r.TLS == nil && v == "" {
 		scheme = "http"
 	}
-	return scheme + "://" + host + r.URL.Path
+	return scheme + "://" + host
 }
 
-type EventTitleGetter func(id uuid.UUID) (string, error)
+func AbsoluteURL(r *http.Request) string {
+	o := origin(r)
+	if o == "" {
+		return ""
+	}
+	return o + r.URL.Path
+}
+
+type EventOGPMeta struct {
+	Title     string
+	HasImage  bool
+	UpdatedAt time.Time
+	Width     int
+	Height    int
+}
+
+type EventOGPGetter func(id uuid.UUID) (EventOGPMeta, error)
 
 type SPA struct {
-	assets   fs.FS
-	base     []byte
-	getTitle EventTitleGetter
+	assets fs.FS
+	base   []byte
+	getOGP EventOGPGetter
 }
 
-func NewSPA(assets fs.FS, getTitle EventTitleGetter) (*SPA, error) {
+func NewSPA(assets fs.FS, getOGP EventOGPGetter) (*SPA, error) {
 	base, err := fs.ReadFile(assets, "index.html")
 	if err != nil {
 		return nil, err
 	}
-	return &SPA{assets: assets, base: base, getTitle: getTitle}, nil
+	return &SPA{assets: assets, base: base, getOGP: getOGP}, nil
 }
 
 func (s *SPA) AssetsHandler() http.Handler {
@@ -68,14 +87,14 @@ func (s *SPA) AssetsHandler() http.Handler {
 }
 
 func (s *SPA) EventPage(w http.ResponseWriter, r *http.Request, id uuid.UUID) {
-	title, err := s.getTitle(id)
-	if err != nil || title == "" {
+	meta, err := s.getOGP(id)
+	if err != nil || meta.Title == "" {
 		s.ServeHTTP(w, r)
 		return
 	}
 	clone := r.Clone(r.Context())
 	clone.URL.Path = "/events/" + id.String()
-	s.writeInjected(w, clone, title)
+	s.writeInjected(w, clone, id, meta)
 }
 
 func (s *SPA) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -87,11 +106,11 @@ func (s *SPA) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	if m := eventIDRe.FindStringSubmatch(r.URL.Path); m != nil && s.getTitle != nil {
+	if m := eventIDRe.FindStringSubmatch(r.URL.Path); m != nil && s.getOGP != nil {
 		id, err := uuid.Parse(m[1])
 		if err == nil {
-			if title, err := s.getTitle(id); err == nil && title != "" {
-				s.writeInjected(w, r, title)
+			if meta, err := s.getOGP(id); err == nil && meta.Title != "" {
+				s.writeInjected(w, r, id, meta)
 				return
 			}
 		}
@@ -105,17 +124,43 @@ func escapeReplacement(s string) string {
 	return strings.ReplaceAll(s, "$", "$$")
 }
 
-func (s *SPA) writeInjected(w http.ResponseWriter, r *http.Request, title string) {
-	escaped := escapeReplacement(html.EscapeString(title))
+func (s *SPA) writeInjected(w http.ResponseWriter, r *http.Request, id uuid.UUID, meta EventOGPMeta) {
+	escaped := escapeReplacement(html.EscapeString(meta.Title))
 	out := string(s.base)
 	out = metaTitleRe.ReplaceAllString(out, "<title>"+escaped+"</title>")
 	out = ogTitleRe.ReplaceAllString(out, "${1}"+escaped+"${2}")
 	out = ogDescRe.ReplaceAllString(out, "${1}"+escapeReplacement(OGPDescription)+"${2}")
+
+	extra := ""
 	if u := AbsoluteURL(r); u != "" {
-		ogURL := `<meta property="og:url" content="` + html.EscapeString(u) + `">`
-		out = strings.Replace(out, "</head>", "\n  "+ogURL+"\n</head>", 1)
+		extra += "\n  " + `<meta property="og:url" content="` + html.EscapeString(u) + `">`
 	}
+	if meta.HasImage {
+		if img := OGPImageURL(r, id, meta.UpdatedAt); img != "" {
+			out = twitterCardRe.ReplaceAllString(out, "${1}summary_large_image${2}")
+			extra += "\n  " + `<meta property="og:image" content="` + html.EscapeString(img) + `">`
+			extra += "\n  " + `<meta property="og:image:type" content="image/jpeg">`
+			extra += "\n  " + `<meta property="og:image:width" content="` + strconv.Itoa(meta.Width) + `">`
+			extra += "\n  " + `<meta property="og:image:height" content="` + strconv.Itoa(meta.Height) + `">`
+		}
+	}
+	if extra != "" {
+		out = strings.Replace(out, "</head>", extra+"\n</head>", 1)
+	}
+
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Write([]byte(out))
+}
+
+func OGPImageURL(r *http.Request, id uuid.UUID, updatedAt time.Time) string {
+	o := origin(r)
+	if o == "" {
+		return ""
+	}
+	path := "/api/ogp/events/" + id.String() + "/image"
+	if !updatedAt.IsZero() {
+		path += "?v=" + strconv.FormatInt(updatedAt.UnixNano(), 10)
+	}
+	return o + path
 }

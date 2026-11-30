@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -29,7 +30,7 @@ const stubIndex = `<!doctype html>
   </body>
 </html>`
 
-func newTestSPA(t *testing.T, get EventTitleGetter) *SPA {
+func newTestSPA(t *testing.T, get EventOGPGetter) *SPA {
 	t.Helper()
 	fsys := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte(stubIndex)}}
 	spa, err := NewSPA(fsys, get)
@@ -41,9 +42,9 @@ func newTestSPA(t *testing.T, get EventTitleGetter) *SPA {
 
 func TestSPAInjectsEventOGP(t *testing.T) {
 	var forwarded uuid.UUID
-	get := func(id uuid.UUID) (string, error) {
+	get := func(id uuid.UUID) (EventOGPMeta, error) {
 		forwarded = id
-		return "パーティー$1B<&>", nil
+		return EventOGPMeta{Title: "パーティー$1B<&>"}, nil
 	}
 	spa := newTestSPA(t, get)
 
@@ -58,7 +59,7 @@ func TestSPAInjectsEventOGP(t *testing.T) {
 		t.Fatalf("status = %d", rec.Code)
 	}
 	if forwarded != id {
-		t.Errorf("getTitle received %v, want %v", forwarded, id)
+		t.Errorf("getOGP received %v, want %v", forwarded, id)
 	}
 	// "$1" must be literal, not a regexp group expansion.
 	escapedTitle := "パーティー$1B&lt;&amp;&gt;"
@@ -82,8 +83,65 @@ func TestSPAInjectsEventOGP(t *testing.T) {
 	}
 }
 
+func TestSPAInjectsOGPImageWhenPresent(t *testing.T) {
+	id := uuid.New()
+	updated := time.Unix(1700000000, 0)
+	spa := newTestSPA(t, func(id uuid.UUID) (EventOGPMeta, error) {
+		return EventOGPMeta{Title: "t", HasImage: true, UpdatedAt: updated, Width: 800, Height: 400}, nil
+	})
+
+	req := httptest.NewRequest("GET", "/events/"+id.String(), nil)
+	req.Host = "example.com"
+	rec := httptest.NewRecorder()
+	spa.ServeHTTP(rec, req)
+
+	body := rec.Body.String()
+	wantImage := `property="og:image" content="http://example.com/api/ogp/events/` + id.String() + `/image?v=1700000000000000000"`
+	if !strings.Contains(body, wantImage) {
+		t.Errorf("og:image not injected with versioned url: %s", body)
+	}
+	if !strings.Contains(body, `property="og:image:type" content="image/jpeg"`) {
+		t.Errorf("og:image:type missing")
+	}
+	if !strings.Contains(body, `property="og:image:width" content="800"`) {
+		t.Errorf("og:image:width must reflect actual size: %s", body)
+	}
+	if !strings.Contains(body, `property="og:image:height" content="400"`) {
+		t.Errorf("og:image:height must reflect actual size: %s", body)
+	}
+	if !strings.Contains(body, `name="twitter:card" content="summary_large_image"`) {
+		t.Errorf("twitter:card must switch to summary_large_image: %s", body)
+	}
+	if strings.Contains(body, `name="twitter:card" content="summary"`) {
+		t.Errorf("base summary card must be replaced: %s", body)
+	}
+}
+
+func TestSPANoOGPImageWhenAbsent(t *testing.T) {
+	id := uuid.New()
+	spa := newTestSPA(t, func(id uuid.UUID) (EventOGPMeta, error) {
+		return EventOGPMeta{Title: "t", HasImage: false}, nil
+	})
+
+	req := httptest.NewRequest("GET", "/events/"+id.String(), nil)
+	req.Host = "example.com"
+	rec := httptest.NewRecorder()
+	spa.ServeHTTP(rec, req)
+
+	body := rec.Body.String()
+	if strings.Contains(body, "og:image") {
+		t.Errorf("og:image must not be injected without an image: %s", body)
+	}
+	if strings.Contains(body, "summary_large_image") {
+		t.Errorf("twitter:card must stay summary without an image: %s", body)
+	}
+	if !strings.Contains(body, `name="twitter:card" content="summary"`) {
+		t.Errorf("base summary card must be preserved: %s", body)
+	}
+}
+
 func TestSPAEscapesForwardedHostInOGURL(t *testing.T) {
-	spa := newTestSPA(t, func(id uuid.UUID) (string, error) { return "t", nil })
+	spa := newTestSPA(t, func(id uuid.UUID) (EventOGPMeta, error) { return EventOGPMeta{Title: "t"}, nil })
 	req := httptest.NewRequest("GET", "/events/"+uuid.NewString(), nil)
 	req.Header.Set("X-Forwarded-Host", `evil"><script>`)
 	rec := httptest.NewRecorder()
@@ -116,7 +174,7 @@ func TestSPAPathBoundaries(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			spa := newTestSPA(t, func(id uuid.UUID) (string, error) { return "EVENTTITLE", nil })
+			spa := newTestSPA(t, func(id uuid.UUID) (EventOGPMeta, error) { return EventOGPMeta{Title: "EVENTTITLE"}, nil })
 			rec := httptest.NewRecorder()
 			spa.ServeHTTP(rec, httptest.NewRequest("GET", c.path, nil))
 			if rec.Code != c.wantStatus {
@@ -131,7 +189,7 @@ func TestSPAPathBoundaries(t *testing.T) {
 }
 
 func TestSPANotFoundEventServesPlainIndex(t *testing.T) {
-	get := func(id uuid.UUID) (string, error) { return "", nil }
+	get := func(id uuid.UUID) (EventOGPMeta, error) { return EventOGPMeta{}, nil }
 	spa := newTestSPA(t, get)
 
 	req := httptest.NewRequest("GET", "/events/"+uuid.NewString(), nil)
@@ -150,7 +208,7 @@ func TestSPANotFoundEventServesPlainIndex(t *testing.T) {
 }
 
 func TestSPAUnknownAPIReturns404(t *testing.T) {
-	spa := newTestSPA(t, func(id uuid.UUID) (string, error) { return "x", nil })
+	spa := newTestSPA(t, func(id uuid.UUID) (EventOGPMeta, error) { return EventOGPMeta{Title: "x"}, nil })
 	req := httptest.NewRequest("GET", "/api/nope", nil)
 	rec := httptest.NewRecorder()
 	spa.ServeHTTP(rec, req)
@@ -196,8 +254,26 @@ func TestAbsoluteURL(t *testing.T) {
 	}
 }
 
+func TestOGPImageURL(t *testing.T) {
+	id := uuid.New()
+	updated := time.Unix(1700000000, 0)
+
+	r := httptest.NewRequest("GET", "/events/"+id.String(), nil)
+	r.Host = "example.com"
+	if got := OGPImageURL(r, id, updated); got != "http://example.com/api/ogp/events/"+id.String()+"/image?v=1700000000000000000" {
+		t.Errorf("OGPImageURL = %q", got)
+	}
+
+	r2 := httptest.NewRequest("GET", "/", nil)
+	r2.Host = "api.example.com"
+	r2.Header.Set("X-Forwarded-Proto", "https")
+	if got := OGPImageURL(r2, id, time.Time{}); got != "https://api.example.com/api/ogp/events/"+id.String()+"/image" {
+		t.Errorf("OGPImageURL without version = %q", got)
+	}
+}
+
 func TestEventPageCanonicalURL(t *testing.T) {
-	get := func(id uuid.UUID) (string, error) { return "セミナー", nil }
+	get := func(id uuid.UUID) (EventOGPMeta, error) { return EventOGPMeta{Title: "セミナー"}, nil }
 	spa := newTestSPA(t, get)
 	id := uuid.New()
 

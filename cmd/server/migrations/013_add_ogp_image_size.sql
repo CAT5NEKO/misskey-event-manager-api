@@ -1,0 +1,2 @@
+ALTER TABLE events ADD COLUMN IF NOT EXISTS ogp_image_width INT;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS ogp_image_height INT;
