@@ -1,12 +1,15 @@
 package service
 
 import (
+	"fmt"
 	"time"
 
 	"miSchedule/internal/model"
 )
 
 var nowFunc = time.Now
+
+const maxCandidateDates = 31
 
 func validMark(m string) bool {
 	switch m {
@@ -36,8 +39,8 @@ func validCandidateDate(s string) bool {
 }
 
 func normalizeCandidateDates(dates []string) ([]string, error) {
-	if len(dates) < 1 || len(dates) > 7 {
-		return nil, &ValidationError{Message: "候補日は1〜7日で指定してください"}
+	if len(dates) < 1 || len(dates) > maxCandidateDates {
+		return nil, &ValidationError{Message: fmt.Sprintf("候補日は1〜%d日で指定してください", maxCandidateDates)}
 	}
 	seen := map[string]bool{}
 	out := make([]string, 0, len(dates))
@@ -52,6 +55,19 @@ func normalizeCandidateDates(dates []string) ([]string, error) {
 		out = append(out, d)
 	}
 	return out, nil
+}
+
+func earliestCandidateDate(dates []string) (string, bool) {
+	if len(dates) == 0 {
+		return "", false
+	}
+	earliest := dates[0]
+	for _, d := range dates[1:] {
+		if d < earliest {
+			earliest = d
+		}
+	}
+	return earliest, true
 }
 
 func normalizeMarks(marks []string, n int) ([]string, error) {

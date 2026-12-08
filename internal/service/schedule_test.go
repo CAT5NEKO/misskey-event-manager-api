@@ -41,6 +41,17 @@ func TestMarkScore(t *testing.T) {
 }
 
 func TestNormalizeCandidateDates(t *testing.T) {
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local)
+	makeDates := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = base.AddDate(0, 0, i).Format("2006-01-02")
+		}
+		return out
+	}
+	maxDates := makeDates(maxCandidateDates)
+	overMaxDates := makeDates(maxCandidateDates + 1)
+
 	cases := []struct {
 		name    string
 		in      []string
@@ -50,9 +61,11 @@ func TestNormalizeCandidateDates(t *testing.T) {
 		{"single", []string{"2026-12-03"}, []string{"2026-12-03"}, false},
 		{"preserves input order", []string{"2026-12-05", "2026-12-03"}, []string{"2026-12-05", "2026-12-03"}, false},
 		{"exactly seven accepted", []string{"2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"}, []string{"2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"}, false},
+		{"non-contiguous dates accepted", []string{"2026-12-20", "2026-12-27", "2027-01-10"}, []string{"2026-12-20", "2026-12-27", "2027-01-10"}, false},
+		{"exactly max accepted", maxDates, maxDates, false},
 		{"rejects duplicates", []string{"2026-12-03", "2026-12-03"}, nil, true},
 		{"empty rejected", []string{}, nil, true},
-		{"over seven rejected", []string{"2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07", "2026-12-08"}, nil, true},
+		{"over max rejected", overMaxDates, nil, true},
 		{"invalid format", []string{"12/03/2026"}, nil, true},
 		{"calendar-invalid date", []string{"2026-02-30"}, nil, true},
 		{"wrong zero-padding", []string{"2026-1-1"}, nil, true},
@@ -252,5 +265,54 @@ func TestCandidateDateIndex(t *testing.T) {
 	}
 	if got := candidateDateIndex(nil, "2026-12-01"); got != -1 {
 		t.Errorf("empty dates index = %d, want -1", got)
+	}
+}
+
+func TestEarliestCandidateDate(t *testing.T) {
+	cases := []struct {
+		in   []string
+		want string
+		ok   bool
+	}{
+		{[]string{"2026-12-20", "2027-01-10", "2026-12-27"}, "2026-12-20", true},
+		{[]string{"2027-01-10"}, "2027-01-10", true},
+		{nil, "", false},
+		{[]string{}, "", false},
+	}
+	for _, c := range cases {
+		got, ok := earliestCandidateDate(c.in)
+		if got != c.want || ok != c.ok {
+			t.Errorf("earliestCandidateDate(%v) = (%q, %v), want (%q, %v)", c.in, got, ok, c.want, c.ok)
+		}
+	}
+}
+
+func TestRemapMarks(t *testing.T) {
+	oldDates := []string{"2026-12-20", "2026-12-27", "2027-01-10"}
+	oldMarks := []string{"o", "x", "t"}
+	cases := []struct {
+		name     string
+		newDates []string
+		want     []string
+	}{
+		{"keep and remove", []string{"2026-12-20", "2027-01-10"}, []string{"o", "t"}},
+		{"add and reorder", []string{"2027-01-10", "2026-12-20", "2027-01-17"}, []string{"t", "o", ""}},
+		{"all removed", []string{"2027-02-01"}, []string{""}},
+		{"same", oldDates, []string{"o", "x", "t"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := model.RemapMarks(oldDates, oldMarks, c.newDates)
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("RemapMarks = %v, want %v", got, c.want)
+			}
+		})
+	}
+
+	if got := model.RemapMarks(nil, nil, []string{"2026-12-20"}); !reflect.DeepEqual(got, []string{""}) {
+		t.Errorf("empty old marks = %v, want [\"\"]", got)
+	}
+	if got := model.RemapMarks(oldDates, []string{"o"}, oldDates); !reflect.DeepEqual(got, []string{"o", "", ""}) {
+		t.Errorf("short old marks = %v, want [o \"\" \"\"]", got)
 	}
 }
