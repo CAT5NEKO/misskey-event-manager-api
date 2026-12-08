@@ -497,3 +497,350 @@ func TestFinalizeRejectsPastCandidateDate(t *testing.T) {
 		}
 	}
 }
+
+func TestAmbiguousCreateAllowsLongNonContiguousCandidateDates(t *testing.T) {
+	db := testDB(t)
+	resetDB(t, db)
+	creator := seedUser(t, db, "creator")
+	svc := newService(t, db)
+
+	dates := []string{day(2), day(4), day(10), day(20), day(35), day(50), day(65), day(80)}
+	marks := []string{"o", "", "t", "x", "", "o", "", "t"}
+	in := makeInput[model.CreateEventInput](t, map[string]any{
+		"title":               "long non-contiguous",
+		"schedule_mode":       "ambiguous",
+		"candidate_dates":     dates,
+		"deadline":            inDuration(24 * time.Hour),
+		"notification_timing": []any{},
+		"marks":               marks,
+	})
+	ev, err := svc.Create(in, creator, "127.0.0.1", "ua")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	got, err := svc.GetByID(ev.ID, creator)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if len(got.CandidateDates) != len(dates) {
+		t.Fatalf("candidate_dates len = %d, want %d", len(got.CandidateDates), len(dates))
+	}
+	for i := range dates {
+		if got.CandidateDates[i] != dates[i] {
+			t.Fatalf("candidate_dates[%d] = %s, want %s", i, got.CandidateDates[i], dates[i])
+		}
+	}
+	if len(got.Availability) != 1 || len(got.Availability[0].Marks) != len(marks) {
+		t.Fatalf("availability = %+v", got.Availability)
+	}
+	for i := range marks {
+		if got.Availability[0].Marks[i] != marks[i] {
+			t.Errorf("marks[%d] = %q, want %q", i, got.Availability[0].Marks[i], marks[i])
+		}
+	}
+}
+
+func TestUpdateCandidateDatesRemapsAvailabilityAndOwnerMarks(t *testing.T) {
+	db := testDB(t)
+	resetDB(t, db)
+	creator := seedUser(t, db, "creator")
+	member := seedUser(t, db, "member")
+	svc := newService(t, db)
+
+	d2, d3, d4, d5 := day(2), day(3), day(4), day(5)
+	in := makeInput[model.CreateEventInput](t, map[string]any{
+		"title":               "remap",
+		"schedule_mode":       "ambiguous",
+		"candidate_dates":     []string{d2, d3, d4},
+		"deadline":            inDuration(24 * time.Hour),
+		"notification_timing": []any{},
+		"marks":               []string{"o", "t", "x"},
+	})
+	ev, err := svc.Create(in, creator, "127.0.0.1", "ua")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := svc.Join(ev.ID, member, model.JoinEventInput{}, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	if _, err := svc.SaveAvailability(ev.ID, member, []string{"x", "o", "t"}, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("SaveAvailability: %v", err)
+	}
+
+	upd := makeInput[model.UpdateEventInput](t, map[string]any{
+		"candidate_dates": []string{d4, d2, d5},
+		"marks":           []string{"", "o", "t"},
+	})
+	if _, err := svc.Update(ev.ID, upd, creator, false, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	got, err := svc.GetByID(ev.ID, creator)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if len(got.CandidateDates) != 3 || got.CandidateDates[0] != d4 || got.CandidateDates[1] != d2 || got.CandidateDates[2] != d5 {
+		t.Fatalf("candidate_dates = %v, want [%s %s %s]", got.CandidateDates, d4, d2, d5)
+	}
+
+	byUser := map[uuid.UUID][]string{}
+	for _, a := range got.Availability {
+		byUser[a.UserID] = a.Marks
+	}
+	if marks := byUser[member]; len(marks) != 3 || marks[0] != "t" || marks[1] != "x" || marks[2] != "" {
+		t.Errorf("member marks = %v, want [t x \"\"]", marks)
+	}
+	if marks := byUser[creator]; len(marks) != 3 || marks[0] != "" || marks[1] != "o" || marks[2] != "t" {
+		t.Errorf("creator marks = %v, want [\"\" o t]", marks)
+	}
+}
+
+func TestUpdateCandidateDatesRejectedAfterFinalize(t *testing.T) {
+	db := testDB(t)
+	resetDB(t, db)
+	creator := seedUser(t, db, "creator")
+	svc := newService(t, db)
+
+	d2, d3 := day(2), day(3)
+	in := makeInput[model.CreateEventInput](t, map[string]any{
+		"title":               "finalized edit",
+		"schedule_mode":       "ambiguous",
+		"candidate_dates":     []string{d2, d3},
+		"deadline":            inDuration(24 * time.Hour),
+		"notification_timing": []any{},
+		"marks":               []string{"o", ""},
+	})
+	ev, err := svc.Create(in, creator, "127.0.0.1", "ua")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := svc.Finalize(ev.ID, d2, creator, false, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+
+	upd := makeInput[model.UpdateEventInput](t, map[string]any{
+		"candidate_dates": []string{d3},
+	})
+	if _, err := svc.Update(ev.ID, upd, creator, false, "127.0.0.1", "ua"); err == nil {
+		t.Fatal("Update after finalize succeeded, want error")
+	} else {
+		var ve *service.ValidationError
+		if !errors.As(err, &ve) {
+			t.Fatalf("error = %v, want *ValidationError", err)
+		}
+	}
+}
+
+func TestUpdateCandidateDatesRejectedAfterDeadline(t *testing.T) {
+	db := testDB(t)
+	resetDB(t, db)
+	creator := seedUser(t, db, "creator")
+	svc := newService(t, db)
+
+	d2 := day(2)
+	in := makeInput[model.CreateEventInput](t, map[string]any{
+		"title":               "past deadline edit",
+		"schedule_mode":       "ambiguous",
+		"candidate_dates":     []string{d2},
+		"deadline":            inDuration(24 * time.Hour),
+		"notification_timing": []any{},
+		"marks":               []string{"o"},
+	})
+	ev, err := svc.Create(in, creator, "127.0.0.1", "ua")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE events SET deadline = now() - interval '1 hour' WHERE id=$1`, ev.ID); err != nil {
+		t.Fatalf("force past deadline: %v", err)
+	}
+
+	upd := makeInput[model.UpdateEventInput](t, map[string]any{
+		"candidate_dates": []string{day(10)},
+	})
+	if _, err := svc.Update(ev.ID, upd, creator, false, "127.0.0.1", "ua"); err == nil {
+		t.Fatal("Update after deadline succeeded, want error")
+	} else {
+		var ve *service.ValidationError
+		if !errors.As(err, &ve) {
+			t.Fatalf("error = %v, want *ValidationError", err)
+		}
+	}
+}
+
+func TestUpdateOwnerMarksWithoutCandidateChange(t *testing.T) {
+	db := testDB(t)
+	resetDB(t, db)
+	creator := seedUser(t, db, "creator")
+	svc := newService(t, db)
+
+	d2, d3 := day(2), day(3)
+	in := makeInput[model.CreateEventInput](t, map[string]any{
+		"title":               "marks only",
+		"schedule_mode":       "ambiguous",
+		"candidate_dates":     []string{d2, d3},
+		"deadline":            inDuration(24 * time.Hour),
+		"notification_timing": []any{},
+		"marks":               []string{"o", "t"},
+	})
+	ev, err := svc.Create(in, creator, "127.0.0.1", "ua")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	upd := makeInput[model.UpdateEventInput](t, map[string]any{
+		"candidate_dates": []string{d2, d3},
+		"marks":           []string{"x", ""},
+	})
+	if _, err := svc.Update(ev.ID, upd, creator, false, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	got, err := svc.GetByID(ev.ID, creator)
+	if err != nil {
+		t.Fatalf("GetByID: %v", err)
+	}
+	if len(got.Availability) != 1 {
+		t.Fatalf("availability = %+v", got.Availability)
+	}
+	if marks := got.Availability[0].Marks; len(marks) != 2 || marks[0] != "x" || marks[1] != "" {
+		t.Errorf("marks = %v, want [x \"\"]", marks)
+	}
+}
+
+func TestUpdateCandidateDatesRejectedForNormalEvent(t *testing.T) {
+	db := testDB(t)
+	resetDB(t, db)
+	creator := seedUser(t, db, "creator")
+	svc := newService(t, db)
+
+	in := makeInput[model.CreateEventInput](t, map[string]any{
+		"title":               "normal",
+		"deadline":            inDuration(24 * time.Hour),
+		"notification_timing": []any{},
+	})
+	ev, err := svc.Create(in, creator, "127.0.0.1", "ua")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	upd := makeInput[model.UpdateEventInput](t, map[string]any{
+		"candidate_dates": []string{day(2)},
+	})
+	if _, err := svc.Update(ev.ID, upd, creator, false, "127.0.0.1", "ua"); err == nil {
+		t.Fatal("Update candidate dates on normal event succeeded, want error")
+	} else {
+		var ve *service.ValidationError
+		if !errors.As(err, &ve) {
+			t.Fatalf("error = %v, want *ValidationError", err)
+		}
+	}
+}
+
+func TestCandidateDateUpdateKeepsNotifiedAtAndDeadlineUpdateResets(t *testing.T) {
+	db := testDB(t)
+	resetDB(t, db)
+	creator := seedUser(t, db, "creator")
+	svc := newService(t, db)
+
+	d2, d3, d4 := day(2), day(3), day(4)
+	in := makeInput[model.CreateEventInput](t, map[string]any{
+		"title":               "notification markers",
+		"schedule_mode":       "ambiguous",
+		"candidate_dates":     []string{d2, d3},
+		"deadline":            inDuration(24 * time.Hour),
+		"notification_timing": []int{60},
+		"marks":               []string{"o", "t"},
+	})
+	ev, err := svc.Create(in, creator, "127.0.0.1", "ua")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := db.Exec(
+		`UPDATE events SET notified_at = ARRAY[NOW()]::timestamptz[] WHERE id = $1`, ev.ID,
+	); err != nil {
+		t.Fatalf("seed notified_at: %v", err)
+	}
+
+	upd := makeInput[model.UpdateEventInput](t, map[string]any{
+		"candidate_dates": []string{d2, d4},
+	})
+	if _, err := svc.Update(ev.ID, upd, creator, false, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("Update candidates: %v", err)
+	}
+
+	var count int
+	var first sql.NullTime
+	if err := db.QueryRow(
+		`SELECT cardinality(notified_at), notified_at[1] FROM events WHERE id = $1`, ev.ID,
+	).Scan(&count, &first); err != nil {
+		t.Fatalf("query notified_at: %v", err)
+	}
+	if count != 1 || !first.Valid {
+		t.Fatalf("notified_at after candidate update = count %d, first %v; want preserved", count, first)
+	}
+
+	deadlineUpd := makeInput[model.UpdateEventInput](t, map[string]any{
+		"deadline": time.Now().Add(12 * time.Hour).Format(time.RFC3339),
+	})
+	if _, err := svc.Update(ev.ID, deadlineUpd, creator, false, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("Update deadline: %v", err)
+	}
+	if err := db.QueryRow(
+		`SELECT cardinality(notified_at) FROM events WHERE id = $1`, ev.ID,
+	).Scan(&count); err != nil {
+		t.Fatalf("query notified_at after deadline: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("notified_at after deadline update = %d entries, want 0", count)
+	}
+}
+
+func TestFinalizeAfterCandidateDateUpdateUsesRemappedIndex(t *testing.T) {
+	db := testDB(t)
+	resetDB(t, db)
+	creator := seedUser(t, db, "creator")
+	member := seedUser(t, db, "member")
+	svc := newService(t, db)
+
+	d2, d3, d4, d5 := day(2), day(3), day(4), day(5)
+	in := makeInput[model.CreateEventInput](t, map[string]any{
+		"title":               "finalize after remap",
+		"schedule_mode":       "ambiguous",
+		"candidate_dates":     []string{d2, d3, d4},
+		"deadline":            inDuration(24 * time.Hour),
+		"notification_timing": []any{},
+		"marks":               []string{"o", "t", "x"},
+	})
+	ev, err := svc.Create(in, creator, "127.0.0.1", "ua")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := svc.Join(ev.ID, member, model.JoinEventInput{}, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	if _, err := svc.SaveAvailability(ev.ID, member, []string{"x", "o", "t"}, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("SaveAvailability: %v", err)
+	}
+
+	upd := makeInput[model.UpdateEventInput](t, map[string]any{
+		"candidate_dates": []string{d4, d3, d5},
+	})
+	if _, err := svc.Update(ev.ID, upd, creator, false, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("Update candidates: %v", err)
+	}
+
+	if _, err := svc.Finalize(ev.ID, d3, creator, false, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+
+	var status string
+	if err := db.QueryRow(
+		`SELECT status FROM event_participants WHERE event_id = $1 AND user_id = $2`, ev.ID, member,
+	).Scan(&status); err != nil {
+		t.Fatalf("query member status: %v", err)
+	}
+	if status != model.ParticipantStatusAttending {
+		t.Errorf("member status = %q, want attending after remapped finalize", status)
+	}
+}
