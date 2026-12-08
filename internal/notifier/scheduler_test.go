@@ -1,6 +1,7 @@
 package notifier
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -527,5 +528,29 @@ func TestFinalizedDateIndex(t *testing.T) {
 	}
 	if got := finalizedDateIndex(dates, time.Date(2026, 12, 9, 0, 0, 0, 0, time.Local)); got != -1 {
 		t.Errorf("missing date index = %d, want -1", got)
+	}
+}
+
+func TestBuildFinalizeNotificationBodiesIncludeDate(t *testing.T) {
+	id := uuid.MustParse("10000000-0000-4000-8000-000000000000")
+	finalized := time.Date(2026, 12, 31, 23, 59, 59, 0, time.Local)
+
+	attending := buildFinalizeAttendingBody("新年会", id, finalized, "https://example.com")
+	if !strings.Contains(attending, "2026年12月31日") {
+		t.Errorf("attending body missing localized date: %q", attending)
+	}
+	if !strings.Contains(attending, "あなたは「参加」で登録されました") {
+		t.Errorf("attending body missing participation message: %q", attending)
+	}
+	if !strings.Contains(attending, "https://example.com/events/"+id.String()) {
+		t.Errorf("attending body missing event link: %q", attending)
+	}
+
+	maybe := buildFinalizeMaybeBody("新年会", id, finalized, "https://example.com")
+	if !strings.Contains(maybe, "2026年12月31日") {
+		t.Errorf("maybe body missing localized date: %q", maybe)
+	}
+	if !strings.Contains(maybe, "「参加」を押してください") {
+		t.Errorf("maybe body missing call to action: %q", maybe)
 	}
 }
