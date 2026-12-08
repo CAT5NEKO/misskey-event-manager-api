@@ -2,13 +2,22 @@ package repository
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"miSchedule/internal/model"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
+)
+
+var (
+	ErrEventFinalized        = errors.New("event finalized")
+	ErrCandidateNotFound     = errors.New("candidate date not found")
+	ErrCandidateDatesChanged = errors.New("candidate dates changed")
+	ErrDeadlineConflict      = errors.New("deadline conflicts with candidate dates")
 )
 
 type EventRepo struct {
@@ -277,22 +286,134 @@ func (r *EventRepo) ListAll(page, limit int) ([]model.Event, int, error) {
 	return events, total, nil
 }
 
-func (r *EventRepo) Update(event *model.Event) error {
+func (r *EventRepo) Update(event *model.Event, candidateDatesChanged bool, creatorMarks []string, marksProvided bool) error {
 	notifTiming := make([]int64, 0, len(event.NotificationTiming))
 	for _, n := range event.NotificationTiming {
 		notifTiming = append(notifTiming, int64(n))
 	}
+	if event.CandidateDates == nil {
+		event.CandidateDates = pq.StringArray{}
+	}
 
-	err := r.db.QueryRow(
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var currentDates pq.StringArray
+	var finalizedAt *time.Time
+	if err := tx.QueryRow(
+		`SELECT candidate_dates, finalized_at FROM events WHERE id = $1 FOR UPDATE`, event.ID,
+	).Scan(&currentDates, &finalizedAt); err != nil {
+		return err
+	}
+	if (candidateDatesChanged || marksProvided) && finalizedAt != nil {
+		return ErrEventFinalized
+	}
+	if marksProvided && !candidateDatesChanged && !slices.Equal(currentDates, event.CandidateDates) {
+		return ErrCandidateDatesChanged
+	}
+	if marksProvided {
+		expected := currentDates
+		if candidateDatesChanged {
+			expected = event.CandidateDates
+		}
+		if len(creatorMarks) != len(expected) {
+			return ErrMarksLengthMismatch
+		}
+	}
+
+	if event.ScheduleMode == model.EventScheduleModeAmbiguous && event.Deadline != nil {
+		effectiveDates := currentDates
+		if candidateDatesChanged {
+			effectiveDates = event.CandidateDates
+		}
+		earliest := ""
+		for i, d := range effectiveDates {
+			if i == 0 || d < earliest {
+				earliest = d
+			}
+		}
+		if earliest != "" {
+			earliestTime, err := time.ParseInLocation("2006-01-02", earliest, time.Local)
+			if err == nil && !event.Deadline.Before(earliestTime) {
+				return ErrDeadlineConflict
+			}
+		}
+	}
+
+	var candidateParam interface{}
+	if candidateDatesChanged {
+		candidateParam = event.CandidateDates
+	}
+
+	err = tx.QueryRow(
 		`UPDATE events SET title=$1, description=$2, location=$3, notes=$4,
-		 event_date=$5, deadline=$6, notification_timing=$7, status=$8, link_only=$9, updated_at=NOW()
-		WHERE id=$10
+		 event_date=$5, deadline=$6, notification_timing=$7, status=$8, link_only=$9,
+		 candidate_dates=COALESCE($10::date[], candidate_dates), updated_at=NOW()
+		WHERE id=$11
 		RETURNING updated_at`,
 		event.Title, event.Description, event.Location, event.Notes,
 		event.EventDate, event.Deadline, pq.Array(notifTiming),
-		event.Status, event.LinkOnly, event.ID,
+		event.Status, event.LinkOnly, candidateParam, event.ID,
 	).Scan(&event.UpdatedAt)
-	return err
+	if err != nil {
+		return err
+	}
+	if !candidateDatesChanged {
+		event.CandidateDates = currentDates
+	}
+
+	if candidateDatesChanged {
+		type availabilityRow struct {
+			id    uuid.UUID
+			marks pq.StringArray
+		}
+		rows, err := tx.Query(
+			`SELECT id, marks FROM event_availability WHERE event_id = $1 FOR UPDATE`, event.ID,
+		)
+		if err != nil {
+			return err
+		}
+		availabilities := make([]availabilityRow, 0)
+		for rows.Next() {
+			var a availabilityRow
+			if err := rows.Scan(&a.id, &a.marks); err != nil {
+				rows.Close()
+				return err
+			}
+			availabilities = append(availabilities, a)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+
+		for _, a := range availabilities {
+			newMarks := model.RemapMarks(currentDates, a.marks, event.CandidateDates)
+			if _, err := tx.Exec(
+				`UPDATE event_availability SET marks = $1, updated_at = NOW() WHERE id = $2`,
+				pq.Array(newMarks), a.id,
+			); err != nil {
+				return err
+			}
+		}
+	}
+
+	if marksProvided {
+		if _, err := tx.Exec(
+			`INSERT INTO event_availability (event_id, user_id, marks)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (event_id, user_id) DO UPDATE SET marks = EXCLUDED.marks, updated_at = NOW()`,
+			event.ID, event.CreatorID, pq.Array(creatorMarks),
+		); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
 }
 
 func (r *EventRepo) Delete(id uuid.UUID) error {
@@ -458,12 +579,34 @@ func (r *EventRepo) FindEventsNeedingFinalizeNotification() ([]model.Event, erro
 	return events, nil
 }
 
-func (r *EventRepo) FinalizeTx(eventID uuid.UUID, eventDate time.Time, marksIndex int, creatorID uuid.UUID) (bool, error) {
+func (r *EventRepo) FinalizeTx(eventID uuid.UUID, date string, eventDate time.Time, creatorID uuid.UUID) (bool, error) {
 	tx, err := r.db.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
+
+	var candidateDates pq.StringArray
+	var finalizedAt *time.Time
+	if err := tx.QueryRow(
+		`SELECT candidate_dates, finalized_at FROM events WHERE id = $1 FOR UPDATE`, eventID,
+	).Scan(&candidateDates, &finalizedAt); err != nil {
+		return false, err
+	}
+	if finalizedAt != nil {
+		return false, nil
+	}
+
+	idx := -1
+	for i, d := range candidateDates {
+		if d == date {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false, ErrCandidateNotFound
+	}
 
 	if _, err := tx.Exec(
 		`UPDATE event_participants SET status = 'declined', updated_at = NOW()
@@ -479,7 +622,7 @@ func (r *EventRepo) FinalizeTx(eventID uuid.UUID, eventDate time.Time, marksInde
 		FROM event_availability av
 		WHERE av.event_id = ep.event_id AND av.user_id = ep.user_id
 		AND ep.event_id = $1 AND ep.user_id <> $2 AND av.marks[$3] = 'o'`,
-		eventID, creatorID, marksIndex,
+		eventID, creatorID, idx+1,
 	); err != nil {
 		return false, err
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"time"
 
 	"miSchedule/internal/image"
@@ -217,7 +218,11 @@ func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID,
 		if input.Deadline == nil {
 			return nil, &ValidationError{Message: "曖昧日程モードでは回答期限を指定してください"}
 		}
-		earliest, _ := time.ParseInLocation("2006-01-02", dates[0], time.Local)
+		earliestDate, ok := earliestCandidateDate(dates)
+		if !ok {
+			return nil, &ValidationError{Message: "候補日を指定してください"}
+		}
+		earliest, _ := time.ParseInLocation("2006-01-02", earliestDate, time.Local)
 		if !input.Deadline.Before(earliest) {
 			return nil, &ValidationError{Message: "回答期限は候補日の開始日より前に設定してください"}
 		}
@@ -448,6 +453,23 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 	origDeadline := event.Deadline
 	origTiming := append([]int{}, event.NotificationTiming...)
 	origNotified := append(model.TimeArray{}, event.NotifiedAt...)
+	origCandidates := append([]string{}, event.CandidateDates...)
+
+	candidateDatesChanged := false
+	if input.Has("candidate_dates") {
+		if event.ScheduleMode != model.EventScheduleModeAmbiguous {
+			return nil, &ValidationError{Message: "曖昧日程モードではありません"}
+		}
+		if input.CandidateDates == nil {
+			return nil, &ValidationError{Message: "候補日を指定してください"}
+		}
+		dates, err := normalizeCandidateDates(input.CandidateDates)
+		if err != nil {
+			return nil, err
+		}
+		candidateDatesChanged = !slices.Equal(dates, origCandidates)
+		event.CandidateDates = dates
+	}
 
 	if input.Title != nil {
 		event.Title = *input.Title
@@ -498,18 +520,71 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 		return nil, &ValidationError{Message: "回答期限は予定日より前に設定してください"}
 	}
 	if event.ScheduleMode == model.EventScheduleModeAmbiguous {
+		if candidateDatesChanged {
+			if event.Status != model.EventStatusActive {
+				return nil, &ValidationError{Message: "このイベントは終了しています"}
+			}
+			if event.FinalizedAt != nil {
+				return nil, &ValidationError{Message: "日程が確定済みのため候補日を変更できません"}
+			}
+		}
 		if event.Deadline == nil {
 			return nil, &ValidationError{Message: "曖昧日程モードでは回答期限を指定してください"}
 		}
-		if len(event.CandidateDates) > 0 {
-			earliest, _ := time.ParseInLocation("2006-01-02", event.CandidateDates[0], time.Local)
+		if candidateDatesChanged && !event.Deadline.After(now) {
+			return nil, &ValidationError{Message: "回答期限を過ぎているため候補日を変更できません。先に回答期限を延長してください"}
+		}
+		if candidateDatesChanged && !allCandidateDatesFuture(event.CandidateDates) {
+			return nil, &ValidationError{Message: "候補日は現在より未来の日付を指定してください"}
+		}
+		if earliestDate, ok := earliestCandidateDate(event.CandidateDates); ok {
+			earliest, _ := time.ParseInLocation("2006-01-02", earliestDate, time.Local)
 			if !event.Deadline.Before(earliest) {
 				return nil, &ValidationError{Message: "回答期限は候補日の開始日より前に設定してください"}
 			}
 		}
 	}
 
-	if err := s.eventRepo.Update(event); err != nil {
+	var creatorMarks []string
+	marksProvided := false
+	if input.Has("marks") {
+		if event.ScheduleMode != model.EventScheduleModeAmbiguous {
+			return nil, &ValidationError{Message: "曖昧日程モードではありません"}
+		}
+		if event.CreatorID != userID {
+			return nil, &ValidationError{Message: "作成者の回答のみ更新できます"}
+		}
+		if event.FinalizedAt != nil {
+			return nil, &ValidationError{Message: "日程が確定済みのため回答を変更できません"}
+		}
+		if event.Status != model.EventStatusActive {
+			return nil, &ValidationError{Message: "このイベントは終了しています"}
+		}
+		if event.Deadline == nil || !event.Deadline.After(now) {
+			return nil, &ValidationError{Message: "回答期限を過ぎたため変更できません"}
+		}
+		if input.Marks == nil {
+			return nil, &ValidationError{Message: "回答が不正です"}
+		}
+		marks, err := normalizeMarks(input.Marks, len(event.CandidateDates))
+		if err != nil {
+			return nil, err
+		}
+		creatorMarks = marks
+		marksProvided = true
+	}
+
+	if err := s.eventRepo.Update(event, candidateDatesChanged, creatorMarks, marksProvided); err != nil {
+		switch {
+		case errors.Is(err, repository.ErrEventFinalized):
+			return nil, &ValidationError{Message: "日程が確定済みのため変更できません"}
+		case errors.Is(err, repository.ErrCandidateDatesChanged):
+			return nil, &ValidationError{Message: "候補日が更新されました。もう一度お試しください"}
+		case errors.Is(err, repository.ErrMarksLengthMismatch):
+			return nil, &ValidationError{Message: "回答の長さが候補日と一致しません"}
+		case errors.Is(err, repository.ErrDeadlineConflict):
+			return nil, &ValidationError{Message: "回答期限は候補日の開始日より前に設定してください"}
+		}
 		return nil, err
 	}
 	if deadlineChanged {
@@ -615,7 +690,13 @@ func (s *EventService) Join(eventID uuid.UUID, userID uuid.UUID, input model.Joi
 
 	if isSurvey {
 		marks := make([]string, len(event.CandidateDates))
-		if err := s.availabilityRepo.Upsert(eventID, userID, marks); err != nil {
+		if err := s.availabilityRepo.UpsertWithCandidateCount(eventID, userID, marks); err != nil {
+			if delErr := s.participantRepo.Delete(p.ID); delErr != nil {
+				log.Printf("failed to roll back participant %s after availability error: %v", p.ID, delErr)
+			}
+			if errors.Is(err, repository.ErrMarksLengthMismatch) {
+				return nil, &ValidationError{Message: "候補日が更新されました。もう一度お試しください"}
+			}
 			return nil, err
 		}
 	}
@@ -699,7 +780,10 @@ func (s *EventService) SaveAvailability(eventID uuid.UUID, userID uuid.UUID, mar
 	if err != nil {
 		return nil, err
 	}
-	if err := s.availabilityRepo.Upsert(eventID, userID, normalized); err != nil {
+	if err := s.availabilityRepo.UpsertWithCandidateCount(eventID, userID, normalized); err != nil {
+		if errors.Is(err, repository.ErrMarksLengthMismatch) {
+			return nil, &ValidationError{Message: "回答の長さが候補日と一致しません"}
+		}
 		return nil, err
 	}
 
@@ -743,7 +827,10 @@ func (s *EventService) Finalize(eventID uuid.UUID, date string, userID uuid.UUID
 	}
 	eventDate := time.Date(parsedDate.Year(), parsedDate.Month(), parsedDate.Day(), 23, 59, 59, 0, time.Local)
 
-	finalized, err := s.eventRepo.FinalizeTx(eventID, eventDate, idx+1, event.CreatorID)
+	finalized, err := s.eventRepo.FinalizeTx(eventID, date, eventDate, event.CreatorID)
+	if errors.Is(err, repository.ErrCandidateNotFound) {
+		return nil, &ValidationError{Message: "候補日に含まれない日程です"}
+	}
 	if err != nil {
 		return nil, err
 	}

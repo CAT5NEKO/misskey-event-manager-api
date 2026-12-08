@@ -2,12 +2,15 @@ package repository
 
 import (
 	"database/sql"
+	"errors"
 
 	"miSchedule/internal/model"
 
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 )
+
+var ErrMarksLengthMismatch = errors.New("marks length does not match candidate dates")
 
 type AvailabilityRepo struct {
 	db *sql.DB
@@ -25,6 +28,35 @@ func (r *AvailabilityRepo) Upsert(eventID, userID uuid.UUID, marks []string) err
 		eventID, userID, pq.Array(marks),
 	)
 	return err
+}
+
+func (r *AvailabilityRepo) UpsertWithCandidateCount(eventID, userID uuid.UUID, marks []string) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var count int
+	if err := tx.QueryRow(
+		`SELECT cardinality(candidate_dates) FROM events WHERE id = $1 FOR SHARE`, eventID,
+	).Scan(&count); err != nil {
+		return err
+	}
+	if count != len(marks) {
+		return ErrMarksLengthMismatch
+	}
+
+	if _, err := tx.Exec(
+		`INSERT INTO event_availability (event_id, user_id, marks)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (event_id, user_id) DO UPDATE SET marks = EXCLUDED.marks, updated_at = NOW()`,
+		eventID, userID, pq.Array(marks),
+	); err != nil {
+		return err
+	}
+
+	return tx.Commit()
 }
 
 func (r *AvailabilityRepo) FindByEventAndUser(eventID, userID uuid.UUID) (*model.Availability, error) {
