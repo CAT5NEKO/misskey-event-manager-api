@@ -45,6 +45,20 @@ type Availability struct {
 	UpdatedAt time.Time      `json:"updated_at"`
 }
 
+func RemapMarks(oldDates, oldMarks, newDates []string) []string {
+	index := make(map[string]int, len(oldDates))
+	for i, d := range oldDates {
+		index[d] = i
+	}
+	out := make([]string, len(newDates))
+	for i, d := range newDates {
+		if j, ok := index[d]; ok && j < len(oldMarks) {
+			out[i] = oldMarks[j]
+		}
+	}
+	return out
+}
+
 type Participant struct {
 	ID        uuid.UUID `json:"id"`
 	EventID   uuid.UUID `json:"event_id"`
@@ -113,6 +127,8 @@ type UpdateEventInput struct {
 	NotificationTiming *[]int     `json:"notification_timing"`
 	Status             *string    `json:"status"`
 	LinkOnly           *bool      `json:"link_only"`
+	CandidateDates     []string   `json:"candidate_dates"`
+	Marks              []string   `json:"marks"`
 
 	present map[string]bool
 }

@@ -118,6 +118,7 @@ func TestUpdateEventInputPresenceExtended(t *testing.T) {
 	allFields := []string{
 		"title", "description", "location", "notes",
 		"event_date", "deadline", "notification_timing", "status", "link_only",
+		"candidate_dates", "marks",
 	}
 
 	t.Run("omitted keys are absent", func(t *testing.T) {
@@ -139,7 +140,7 @@ func TestUpdateEventInputPresenceExtended(t *testing.T) {
 	})
 
 	t.Run("explicit null is present with nil value", func(t *testing.T) {
-		payload := `{"title":null,"description":null,"location":null,"notes":null,"event_date":null,"deadline":null,"notification_timing":null,"status":null,"link_only":null}`
+		payload := `{"title":null,"description":null,"location":null,"notes":null,"event_date":null,"deadline":null,"notification_timing":null,"status":null,"link_only":null,"candidate_dates":null,"marks":null}`
 		var in UpdateEventInput
 		if err := json.Unmarshal([]byte(payload), &in); err != nil {
 			t.Fatalf("unmarshal: %v", err)
@@ -175,6 +176,12 @@ func TestUpdateEventInputPresenceExtended(t *testing.T) {
 		}
 		if in.LinkOnly != nil {
 			t.Errorf("link_only = %v, want nil", in.LinkOnly)
+		}
+		if in.CandidateDates != nil {
+			t.Errorf("candidate_dates = %v, want nil", in.CandidateDates)
+		}
+		if in.Marks != nil {
+			t.Errorf("marks = %v, want nil", in.Marks)
 		}
 	})
 
@@ -254,7 +261,8 @@ func TestUpdateEventInputDecodesValues(t *testing.T) {
 	payload := `{
 		"title":"t2","description":"d2","location":"loc2","notes":"n2",
 		"event_date":"2026-12-02T10:00:00Z","deadline":"2026-12-01T10:00:00Z",
-		"notification_timing":[30],"status":"completed","link_only":false
+		"notification_timing":[30],"status":"completed","link_only":false,
+		"candidate_dates":["2026-12-20","2027-01-10"],"marks":["o",""]
 	}`
 	var in UpdateEventInput
 	if err := json.Unmarshal([]byte(payload), &in); err != nil {
@@ -275,5 +283,16 @@ func TestUpdateEventInputDecodesValues(t *testing.T) {
 	wantDeadline := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	if in.Deadline == nil || !in.Deadline.Equal(wantDeadline) {
 		t.Errorf("deadline = %v", in.Deadline)
+	}
+	if !reflect.DeepEqual(in.CandidateDates, []string{"2026-12-20", "2027-01-10"}) {
+		t.Errorf("candidate_dates = %v", in.CandidateDates)
+	}
+	if !reflect.DeepEqual(in.Marks, []string{"o", ""}) {
+		t.Errorf("marks = %v", in.Marks)
+	}
+	for _, f := range []string{"candidate_dates", "marks"} {
+		if !in.Has(f) {
+			t.Errorf("%q should be present", f)
+		}
 	}
 }
