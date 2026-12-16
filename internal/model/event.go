@@ -169,3 +169,10 @@ type EventLimitInfo struct {
 	Max     int `json:"max"`
 	Current int `json:"current"`
 }
+
+type EventDayNotificationTarget struct {
+	EventID   uuid.UUID
+	Title     string
+	EventDate time.Time
+	UserID    uuid.UUID
+}

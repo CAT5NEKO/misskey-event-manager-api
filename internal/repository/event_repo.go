@@ -654,6 +654,93 @@ func (r *EventRepo) SetFinalizeNotifiedAt(eventID uuid.UUID, t time.Time) error 
 	return err
 }
 
+func (r *EventRepo) ListEventDayNotificationTargets(dayStart, dayEnd time.Time, dateKey string) ([]model.EventDayNotificationTarget, error) {
+	rows, err := r.db.Query(
+		`SELECT e.id, e.title, e.event_date, ep.user_id
+		FROM events e
+		JOIN event_participants ep ON ep.event_id = e.id AND ep.status = 'attending'
+		JOIN users u ON u.id = ep.user_id AND u.is_active AND u.notify_on_event_day
+		WHERE e.status <> 'cancelled'
+		AND e.event_date IS NOT NULL
+		AND e.event_date >= $1
+		AND e.event_date < $2
+		AND (
+			e.schedule_mode <> 'ambiguous'
+			OR (
+				e.finalized_at IS NOT NULL
+				AND (
+					ep.updated_at > e.finalized_at
+					OR EXISTS (
+						SELECT 1 FROM event_availability av
+						WHERE av.event_id = e.id
+						AND av.user_id = ep.user_id
+						AND av.marks[array_position(e.candidate_dates, $3::date)] = 'o'
+					)
+				)
+			)
+		)
+		ORDER BY e.id, ep.user_id`,
+		dayStart, dayEnd, dateKey,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	targets := []model.EventDayNotificationTarget{}
+	for rows.Next() {
+		var target model.EventDayNotificationTarget
+		if err := rows.Scan(&target.EventID, &target.Title, &target.EventDate, &target.UserID); err != nil {
+			return nil, err
+		}
+		targets = append(targets, target)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return targets, nil
+}
+
+func (r *EventRepo) ClaimEventDayNotification(eventID, userID uuid.UUID, dateKey string, dayStart, dayEnd time.Time) (bool, error) {
+	res, err := r.db.Exec(
+		`INSERT INTO event_day_notification_deliveries (event_id, user_id, event_date)
+		SELECT e.id, ep.user_id, $3::date
+		FROM events e
+		JOIN event_participants ep ON ep.event_id = e.id AND ep.user_id = $2 AND ep.status = 'attending'
+		JOIN users u ON u.id = ep.user_id AND u.is_active AND u.notify_on_event_day
+		WHERE e.id = $1
+		AND e.status <> 'cancelled'
+		AND e.event_date IS NOT NULL
+		AND e.event_date >= $4
+		AND e.event_date < $5
+		AND (
+			e.schedule_mode <> 'ambiguous'
+			OR (
+				e.finalized_at IS NOT NULL
+				AND (
+					ep.updated_at > e.finalized_at
+					OR EXISTS (
+						SELECT 1 FROM event_availability av
+						WHERE av.event_id = e.id
+						AND av.user_id = ep.user_id
+						AND av.marks[array_position(e.candidate_dates, $3::date)] = 'o'
+					)
+				)
+			)
+		)
+		ON CONFLICT (event_id, user_id, event_date) DO NOTHING`,
+		eventID, userID, dateKey, dayStart, dayEnd,
+	)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected == 1, nil
+}
+
 func scanParticipants(rows *sql.Rows) ([]model.Participant, error) {
 	participants := make([]model.Participant, 0)
 	for rows.Next() {
