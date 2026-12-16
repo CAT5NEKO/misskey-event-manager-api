@@ -33,12 +33,12 @@ func (r *UserRepo) Create(user *model.User) error {
 func (r *UserRepo) FindByMisskeyID(misskeyUserID, misskeyHost string) (*model.User, error) {
 	user := &model.User{}
 	err := r.db.QueryRow(
-		`SELECT id, misskey_user_id, misskey_username, misskey_host, misskey_token, name, avatar_url, is_admin, is_active, last_login_at, created_at, updated_at
+		`SELECT id, misskey_user_id, misskey_username, misskey_host, misskey_token, name, avatar_url, is_admin, is_active, notify_on_event_day, last_login_at, created_at, updated_at
 		FROM users WHERE misskey_user_id = $1 AND misskey_host = $2`,
 		misskeyUserID, misskeyHost,
 	).Scan(&user.ID, &user.MisskeyUserID, &user.MisskeyUsername, &user.MisskeyHost,
 		&user.MisskeyToken, &user.Name, &user.AvatarURL,
-		&user.IsAdmin, &user.IsActive, &user.LastLoginAt, &user.CreatedAt, &user.UpdatedAt)
+		&user.IsAdmin, &user.IsActive, &user.NotifyOnEventDay, &user.LastLoginAt, &user.CreatedAt, &user.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -51,11 +51,11 @@ func (r *UserRepo) FindByMisskeyID(misskeyUserID, misskeyHost string) (*model.Us
 func (r *UserRepo) FindByID(id uuid.UUID) (*model.User, error) {
 	user := &model.User{}
 	err := r.db.QueryRow(
-		`SELECT id, misskey_user_id, misskey_username, misskey_host, misskey_token, name, avatar_url, is_admin, is_active, last_login_at, created_at, updated_at
+		`SELECT id, misskey_user_id, misskey_username, misskey_host, misskey_token, name, avatar_url, is_admin, is_active, notify_on_event_day, last_login_at, created_at, updated_at
 		FROM users WHERE id = $1`, id,
 	).Scan(&user.ID, &user.MisskeyUserID, &user.MisskeyUsername, &user.MisskeyHost,
 		&user.MisskeyToken, &user.Name, &user.AvatarURL,
-		&user.IsAdmin, &user.IsActive, &user.LastLoginAt, &user.CreatedAt, &user.UpdatedAt)
+		&user.IsAdmin, &user.IsActive, &user.NotifyOnEventDay, &user.LastLoginAt, &user.CreatedAt, &user.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -79,6 +79,14 @@ func (r *UserRepo) UpdateToken(userID uuid.UUID, encryptedToken string) error {
 
 func (r *UserRepo) UpdateLastLogin(userID uuid.UUID) error {
 	_, err := r.db.Exec(`UPDATE users SET last_login_at = NOW() WHERE id = $1`, userID)
+	return err
+}
+
+func (r *UserRepo) UpdateNotifyOnEventDay(userID uuid.UUID, enabled bool) error {
+	_, err := r.db.Exec(
+		`UPDATE users SET notify_on_event_day = $1, updated_at = NOW() WHERE id = $2`,
+		enabled, userID,
+	)
 	return err
 }
 
@@ -123,7 +131,7 @@ func (r *UserRepo) List(page, limit int, search string) ([]model.User, int, erro
 
 	offset := (page - 1) * limit
 	rows, err := r.db.Query(
-		`SELECT id, misskey_user_id, misskey_username, misskey_host, misskey_token, name, avatar_url, is_admin, is_active, last_login_at, created_at, updated_at
+		`SELECT id, misskey_user_id, misskey_username, misskey_host, misskey_token, name, avatar_url, is_admin, is_active, notify_on_event_day, last_login_at, created_at, updated_at
 		FROM users WHERE misskey_username ILIKE $1 ESCAPE '\' OR name ILIKE $1 ESCAPE '\' OR misskey_host ILIKE $1 ESCAPE '\'
 		ORDER BY created_at DESC LIMIT $2 OFFSET $3`,
 		searchPattern, limit, offset,
@@ -138,7 +146,7 @@ func (r *UserRepo) List(page, limit int, search string) ([]model.User, int, erro
 		var u model.User
 		if err := rows.Scan(&u.ID, &u.MisskeyUserID, &u.MisskeyUsername, &u.MisskeyHost,
 			&u.MisskeyToken, &u.Name, &u.AvatarURL,
-			&u.IsAdmin, &u.IsActive, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt); err != nil {
+			&u.IsAdmin, &u.IsActive, &u.NotifyOnEventDay, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt); err != nil {
 			return nil, 0, err
 		}
 		users = append(users, u)
