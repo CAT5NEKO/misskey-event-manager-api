@@ -53,3 +53,7 @@ type RefreshResponse struct {
 	JWT          string `json:"jwt"`
 	RefreshToken string `json:"refresh_token"`
 }
+
+type UpdateNotificationSettingsInput struct {
+	NotifyOnEventDay *bool `json:"notify_on_event_day"`
+}

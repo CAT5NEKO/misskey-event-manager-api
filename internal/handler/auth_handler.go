@@ -97,6 +97,31 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, user)
 }
 
+func (h *AuthHandler) UpdateNotificationSettings(w http.ResponseWriter, r *http.Request) {
+	userID, err := middleware.GetUserID(r)
+	if err != nil {
+		respondError(w, http.StatusUnauthorized, "認証が必要です")
+		return
+	}
+
+	var input model.UpdateNotificationSettingsInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.NotifyOnEventDay == nil {
+		respondError(w, http.StatusBadRequest, "リクエスト形式が不正です")
+		return
+	}
+
+	ipAddress := middleware.GetIPAddress(r)
+	userAgent := r.UserAgent()
+
+	user, err := h.authService.UpdateNotificationSettings(userID, *input.NotifyOnEventDay, ipAddress, userAgent)
+	if err != nil {
+		respondError(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	respondJSON(w, http.StatusOK, user)
+}
+
 func (h *AuthHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 	userID, err := middleware.GetUserID(r)
 	if err != nil {

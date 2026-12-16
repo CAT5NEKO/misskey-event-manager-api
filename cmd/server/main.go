@@ -184,6 +184,7 @@ func main() {
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.BodyLimit(1 << 20))
 				r.Get("/auth/me", authHandler.Me)
+				r.Put("/auth/me/settings", authHandler.UpdateNotificationSettings)
 				r.Post("/auth/revoke", authHandler.Revoke)
 				r.Delete("/auth/account", authHandler.DeleteAccount)
 			})

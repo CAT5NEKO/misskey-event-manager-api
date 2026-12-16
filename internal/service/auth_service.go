@@ -272,6 +272,22 @@ func (s *AuthService) selfDeleteAllowed() bool {
 	return allowed
 }
 
+func (s *AuthService) UpdateNotificationSettings(userID uuid.UUID, notifyOnEventDay bool, ipAddress, userAgent string) (*model.User, error) {
+	user, err := s.userRepo.FindByID(userID)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, fmt.Errorf("ユーザーが見つかりません")
+	}
+	if err := s.userRepo.UpdateNotifyOnEventDay(userID, notifyOnEventDay); err != nil {
+		return nil, err
+	}
+	user.NotifyOnEventDay = notifyOnEventDay
+	s.logAudit(userID, "user.notification_settings.update", "user", &userID, ipAddress, userAgent, map[string]interface{}{"notify_on_event_day": notifyOnEventDay})
+	return user, nil
+}
+
 func (s *AuthService) GetUser(userID uuid.UUID) (*model.User, error) {
 	user, err := s.userRepo.FindByID(userID)
 	if err != nil {
