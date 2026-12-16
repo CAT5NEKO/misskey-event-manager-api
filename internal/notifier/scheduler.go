@@ -57,10 +57,11 @@ type NotificationScheduler struct {
 	userRepo         *repository.UserRepo
 	auditRepo        *repository.AuditLogRepo
 
-	mu         sync.Mutex
-	interval   time.Duration
-	retry      map[string]*retryState
-	suppressed map[string]bool
+	mu          sync.Mutex
+	interval    time.Duration
+	retry       map[string]*retryState
+	suppressed  map[string]bool
+	dayNotifier *EventDayNotifier
 }
 
 func NewNotificationScheduler(
@@ -71,12 +72,19 @@ func NewNotificationScheduler(
 	userRepo *repository.UserRepo,
 	auditRepo *repository.AuditLogRepo,
 ) *NotificationScheduler {
-	return &NotificationScheduler{
+	ns := &NotificationScheduler{
 		cfg: cfg, eventRepo: eventRepo, participantRepo: participantRepo,
 		availabilityRepo: availabilityRepo, userRepo: userRepo, auditRepo: auditRepo,
 		retry:      make(map[string]*retryState),
 		suppressed: make(map[string]bool),
 	}
+	ns.dayNotifier = NewEventDayNotifier(
+		eventRepo,
+		userRepo,
+		senderFunc(ns.sendNotification),
+		EventDayNotifierOptions{PublicURL: cfg.PublicURL},
+	)
+	return ns
 }
 
 func (ns *NotificationScheduler) Run() {
@@ -172,6 +180,9 @@ func (ns *NotificationScheduler) cycle(interval time.Duration) {
 	ns.notifyDue(events, interval)
 	ns.notifyDecisionsDue()
 	ns.notifyFinalizeDue()
+	if ns.dayNotifier != nil {
+		ns.dayNotifier.NotifyDue()
+	}
 	time.Sleep(nextNotifyDelay(events, interval, time.Now()))
 }
 
