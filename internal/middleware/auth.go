@@ -23,7 +23,11 @@ type UserLookup interface {
 	FindByID(id uuid.UUID) (*model.User, error)
 }
 
-func AuthMiddleware(jwtManager *auth.JWTManager, users UserLookup) func(http.Handler) http.Handler {
+type InstancePolicy interface {
+	IsHostAllowed(host string) bool
+}
+
+func AuthMiddleware(jwtManager *auth.JWTManager, users UserLookup, policy InstancePolicy) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			authHeader := r.Header.Get("Authorization")
@@ -57,6 +61,10 @@ func AuthMiddleware(jwtManager *auth.JWTManager, users UserLookup) func(http.Han
 			}
 			if user == nil || !user.IsActive {
 				http.Error(w, `{"error":"アカウントが無効です"}`, http.StatusUnauthorized)
+				return
+			}
+			if policy == nil || !policy.IsHostAllowed(user.MisskeyHost) {
+				http.Error(w, `{"error":"このインスタンスは利用できません"}`, http.StatusForbidden)
 				return
 			}
 

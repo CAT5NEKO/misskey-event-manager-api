@@ -3,11 +3,11 @@ package service
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	"miSchedule/internal/auth"
 	"miSchedule/internal/config"
+	"miSchedule/internal/hostutil"
 	"miSchedule/internal/model"
 	"miSchedule/internal/repository"
 
@@ -47,12 +47,15 @@ func NewAuthService(
 }
 
 func (s *AuthService) Login(host string) (*model.LoginResponse, error) {
-	host = strings.TrimLeft(host, "/")
-	if !s.isHostAllowed(host) {
-		return nil, fmt.Errorf("許可されていないインスタンスです: %s", host)
+	normalizedHost, err := hostutil.ValidateAndNormalize(host)
+	if err != nil {
+		return nil, fmt.Errorf("Misskeyサーバーのホスト形式が不正です")
+	}
+	if !s.IsHostAllowed(normalizedHost) {
+		return nil, fmt.Errorf("許可されていないインスタンスです: %s", normalizedHost)
 	}
 
-	session, err := s.miauth.CreateSession(host)
+	session, err := s.miauth.CreateSession(normalizedHost)
 	if err != nil {
 		return nil, err
 	}
@@ -66,18 +69,28 @@ func (s *AuthService) Login(host string) (*model.LoginResponse, error) {
 	}, nil
 }
 
-func (s *AuthService) isHostAllowed(host string) bool {
-	host = strings.TrimPrefix(host, "http://")
-	host = strings.TrimPrefix(host, "https://")
-	host = strings.TrimRight(host, "/")
-	host = strings.TrimLeft(host, "/")
-	host = strings.TrimLeft(host, "/")
-
-	if s.cfg.IsInstanceAllowed(host) {
-		return true
+func (s *AuthService) IsHostAllowed(host string) bool {
+	normalizedHost := hostutil.Normalize(host)
+	if normalizedHost == "" {
+		return false
 	}
-	allowed, _ := s.instanceRepo.IsHostAllowed(host)
-	return allowed
+	mode, err := readInstanceMode(s.settingRepo)
+	if err != nil {
+		return false
+	}
+	switch mode {
+	case model.InstanceModeAllowlist:
+		if s.cfg.IsInstanceAllowed(normalizedHost) {
+			return true
+		}
+		allowed, err := s.instanceRepo.IsHostAllowed(normalizedHost)
+		return err == nil && allowed
+	case model.InstanceModeBlocklist:
+		blocked, err := s.instanceRepo.IsHostBlocked(normalizedHost)
+		return err == nil && !blocked
+	default:
+		return false
+	}
 }
 
 func (s *AuthService) Callback(sessionID, csrfToken string, ipAddress, userAgent string) (*model.CallbackResponse, error) {
@@ -91,6 +104,11 @@ func (s *AuthService) Callback(sessionID, csrfToken string, ipAddress, userAgent
 		return nil, fmt.Errorf("セッションが見つかりません")
 	}
 
+	userHost, err := hostutil.ValidateAndNormalize(sessionHost)
+	if err != nil || !s.IsHostAllowed(userHost) {
+		return nil, fmt.Errorf("許可されていないインスタンスです: %s", hostutil.Normalize(sessionHost))
+	}
+
 	session := &model.MiAuthSession{
 		ID:        sessionID,
 		Host:      sessionHost,
@@ -100,16 +118,6 @@ func (s *AuthService) Callback(sessionID, csrfToken string, ipAddress, userAgent
 	resp, err := s.miauth.GetToken(session)
 	if err != nil {
 		return nil, err
-	}
-
-	userHost := session.Host
-	userHost = strings.TrimPrefix(userHost, "https://")
-	userHost = strings.TrimPrefix(userHost, "http://")
-	userHost = strings.TrimRight(userHost, "/")
-	userHost = strings.TrimLeft(userHost, "/")
-
-	if !s.isHostAllowed(userHost) {
-		return nil, fmt.Errorf("許可されていないインスタンスです: %s", userHost)
 	}
 
 	userDescription := s.getUserDisplayName(resp.User)
@@ -176,6 +184,9 @@ func (s *AuthService) Refresh(refreshTokenStr, ipAddress, userAgent string) (*mo
 	}
 	if !user.IsActive {
 		return nil, auth.ErrUserInactive
+	}
+	if !s.IsHostAllowed(user.MisskeyHost) {
+		return nil, fmt.Errorf("許可されていないインスタンスです")
 	}
 
 	tokenHash := auth.HashToken(refreshTokenStr)
@@ -345,7 +356,7 @@ func (s *AuthService) createNewUser(miauthUser model.MiAuthUser, userHost, encry
 		return nil, err
 	}
 
-	isAdmin := !hasAdmin && s.isHostAllowed(userHost)
+	isAdmin := !hasAdmin && s.IsHostAllowed(userHost)
 
 	newUser := &model.User{
 		MisskeyUserID:   miauthUser.ID,

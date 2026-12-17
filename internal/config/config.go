@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"miSchedule/internal/hostutil"
 )
 
 type Config struct {
@@ -70,8 +72,9 @@ func (c *Config) IsDev() bool {
 }
 
 func (c *Config) IsInstanceAllowed(host string) bool {
+	normalized := hostutil.Normalize(host)
 	for _, h := range c.AllowedInstances {
-		if strings.EqualFold(h, host) {
+		if hostutil.Normalize(h) == normalized {
 			return true
 		}
 	}

@@ -179,7 +179,7 @@ func main() {
 		})
 
 		r.Group(func(r chi.Router) {
-			r.Use(middleware.AuthMiddleware(jwtManager, userRepo))
+			r.Use(middleware.AuthMiddleware(jwtManager, userRepo, authService))
 
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.BodyLimit(1 << 20))
@@ -213,6 +213,12 @@ func main() {
 
 					r.Get("/admin/instances", adminHandler.ListInstances)
 					r.Post("/admin/instances", adminHandler.AddInstance)
+					r.Get("/admin/instances/mode", adminHandler.GetInstanceMode)
+					r.Put("/admin/instances/mode", adminHandler.UpdateInstanceMode)
+					r.Get("/admin/instances/blocklist", adminHandler.ListBlockedInstances)
+					r.Post("/admin/instances/blocklist", adminHandler.AddBlockedInstance)
+					r.Put("/admin/instances/blocklist/{id}", adminHandler.UpdateBlockedInstance)
+					r.Delete("/admin/instances/blocklist/{id}", adminHandler.DeleteBlockedInstance)
 					r.Put("/admin/instances/{id}", adminHandler.UpdateInstance)
 					r.Delete("/admin/instances/{id}", adminHandler.DeleteInstance)
 

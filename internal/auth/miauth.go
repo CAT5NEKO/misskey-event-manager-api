@@ -8,12 +8,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
 	"miSchedule/internal/config"
+	"miSchedule/internal/hostutil"
 	"miSchedule/internal/model"
 
 	"github.com/google/uuid"
@@ -77,7 +77,10 @@ func (m *MiAuthClient) CreateSession(host string) (*model.MiAuthSession, error) 
 		callbackURL = origins[0] + "/auth/callback"
 	}
 
-	hostClean := strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(host, "https://"), "http://"), "/")
+	hostClean, err := hostutil.ValidateAndNormalize(host)
+	if err != nil {
+		return nil, err
+	}
 
 	scheme := "https"
 	if m.cfg.IsDev() {

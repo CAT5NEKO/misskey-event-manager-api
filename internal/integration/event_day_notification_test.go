@@ -728,7 +728,7 @@ func TestAuthNotificationSettingsEndpoint(t *testing.T) {
 		t.Fatalf("crypto: %v", err)
 	}
 	userRepo := repository.NewUserRepo(db, tc)
-	cfg := &config.Config{}
+	cfg := &config.Config{AllowedInstances: []string{"misskey.example"}}
 	jwtManager := auth.NewJWTManager("integration-access-secret", "integration-refresh-secret")
 	authService := service.NewAuthService(
 		cfg,
@@ -751,7 +751,7 @@ func TestAuthNotificationSettingsEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate token: %v", err)
 	}
-	protected := middleware.AuthMiddleware(jwtManager, userRepo)
+	protected := middleware.AuthMiddleware(jwtManager, userRepo, authService)
 
 	request := func(method, path, body, authHeader string, next http.HandlerFunc) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
