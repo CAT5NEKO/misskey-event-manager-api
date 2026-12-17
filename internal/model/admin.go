@@ -18,24 +18,40 @@ func IsValidInstanceMode(mode string) bool {
 }
 
 type InstanceAllow struct {
-	ID          uuid.UUID `json:"id"`
-	Host        string    `json:"host"`
-	Description *string   `json:"description"`
-	Enabled     bool      `json:"enabled"`
-	Protected   bool      `json:"protected"`
-	CreatedBy   uuid.UUID `json:"created_by"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID              uuid.UUID `json:"id"`
+	Host            string    `json:"host"`
+	Description     *string   `json:"description"`
+	Enabled         bool      `json:"enabled"`
+	Protected       bool      `json:"protected"`
+	AlsoInOtherList bool      `json:"also_in_other_list"`
+	CreatedBy       uuid.UUID `json:"created_by"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 type InstanceBlock struct {
-	ID          uuid.UUID `json:"id"`
-	Host        string    `json:"host"`
-	Description *string   `json:"description"`
-	Enabled     bool      `json:"enabled"`
-	CreatedBy   uuid.UUID `json:"created_by"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID              uuid.UUID `json:"id"`
+	Host            string    `json:"host"`
+	Description     *string   `json:"description"`
+	Enabled         bool      `json:"enabled"`
+	AlsoInOtherList bool      `json:"also_in_other_list"`
+	CreatedBy       uuid.UUID `json:"created_by"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+type PaginatedInstanceAllows struct {
+	Instances  []InstanceAllow `json:"instances"`
+	TotalCount int             `json:"total_count"`
+	Page       int             `json:"page"`
+	Limit      int             `json:"limit"`
+}
+
+type PaginatedInstanceBlocks struct {
+	Instances  []InstanceBlock `json:"instances"`
+	TotalCount int             `json:"total_count"`
+	Page       int             `json:"page"`
+	Limit      int             `json:"limit"`
 }
 
 type AuditLog struct {

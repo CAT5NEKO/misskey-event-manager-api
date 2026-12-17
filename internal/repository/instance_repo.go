@@ -48,13 +48,25 @@ func (r *InstanceRepo) Create(id *model.InstanceAllow) error {
 	return mapInstanceCreateError(err)
 }
 
-func (r *InstanceRepo) List() ([]model.InstanceAllow, error) {
+func (r *InstanceRepo) List(page, limit int) ([]model.InstanceAllow, int, error) {
+	var total int
+	if err := r.db.QueryRow(`SELECT COUNT(*) FROM instance_allowlist`).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	offset := (page - 1) * limit
 	rows, err := r.db.Query(
-		`SELECT id, host, description, enabled, protected, created_by, created_at, updated_at
-		FROM instance_allowlist ORDER BY created_at ASC`,
+		`SELECT a.id, a.host, a.description, a.enabled, a.protected,
+		 EXISTS (
+			SELECT 1 FROM instance_blocklist b WHERE LOWER(b.host) = LOWER(a.host)
+		 ) AS also_in_other_list,
+		 a.created_by, a.created_at, a.updated_at
+		FROM instance_allowlist a
+		ORDER BY a.created_at DESC, a.id DESC
+		LIMIT $1 OFFSET $2`,
+		limit, offset,
 	)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 
@@ -62,15 +74,15 @@ func (r *InstanceRepo) List() ([]model.InstanceAllow, error) {
 	for rows.Next() {
 		var i model.InstanceAllow
 		if err := rows.Scan(&i.ID, &i.Host, &i.Description, &i.Enabled,
-			&i.Protected, &i.CreatedBy, &i.CreatedAt, &i.UpdatedAt); err != nil {
-			return nil, err
+			&i.Protected, &i.AlsoInOtherList, &i.CreatedBy, &i.CreatedAt, &i.UpdatedAt); err != nil {
+			return nil, 0, err
 		}
 		instances = append(instances, i)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return instances, nil
+	return instances, total, nil
 }
 
 func (r *InstanceRepo) FindByID(id uuid.UUID) (*model.InstanceAllow, error) {
@@ -136,13 +148,25 @@ func (r *InstanceRepo) CreateBlock(id *model.InstanceBlock) error {
 	return mapInstanceCreateError(err)
 }
 
-func (r *InstanceRepo) ListBlocks() ([]model.InstanceBlock, error) {
+func (r *InstanceRepo) ListBlocks(page, limit int) ([]model.InstanceBlock, int, error) {
+	var total int
+	if err := r.db.QueryRow(`SELECT COUNT(*) FROM instance_blocklist`).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	offset := (page - 1) * limit
 	rows, err := r.db.Query(
-		`SELECT id, host, description, enabled, created_by, created_at, updated_at
-		FROM instance_blocklist ORDER BY created_at ASC`,
+		`SELECT b.id, b.host, b.description, b.enabled,
+		 EXISTS (
+			SELECT 1 FROM instance_allowlist a WHERE LOWER(a.host) = LOWER(b.host)
+		 ) AS also_in_other_list,
+		 b.created_by, b.created_at, b.updated_at
+		FROM instance_blocklist b
+		ORDER BY b.created_at DESC, b.id DESC
+		LIMIT $1 OFFSET $2`,
+		limit, offset,
 	)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 
@@ -150,15 +174,15 @@ func (r *InstanceRepo) ListBlocks() ([]model.InstanceBlock, error) {
 	for rows.Next() {
 		var i model.InstanceBlock
 		if err := rows.Scan(&i.ID, &i.Host, &i.Description, &i.Enabled,
-			&i.CreatedBy, &i.CreatedAt, &i.UpdatedAt); err != nil {
-			return nil, err
+			&i.AlsoInOtherList, &i.CreatedBy, &i.CreatedAt, &i.UpdatedAt); err != nil {
+			return nil, 0, err
 		}
 		instances = append(instances, i)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return instances, nil
+	return instances, total, nil
 }
 
 func (r *InstanceRepo) FindBlockByID(id uuid.UUID) (*model.InstanceBlock, error) {
