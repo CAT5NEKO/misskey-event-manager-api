@@ -191,7 +191,7 @@ func (h *AdminHandler) AddInstance(w http.ResponseWriter, r *http.Request) {
 			respondError(w, http.StatusBadRequest, ve.Error())
 			return
 		}
-		respondError(w, http.StatusInternalServerError, err.Error())
+		respondError(w, http.StatusInternalServerError, "許可リストへの追加に失敗しました")
 		return
 	}
 	respondJSON(w, http.StatusCreated, inst)
@@ -219,7 +219,7 @@ func (h *AdminHandler) UpdateInstance(w http.ResponseWriter, r *http.Request) {
 
 	inst, err := h.adminService.UpdateInstance(instanceID, input.Enabled, input.Description, adminID, ipAddress, userAgent)
 	if err != nil {
-		respondError(w, http.StatusNotFound, err.Error())
+		respondInstanceError(w, err)
 		return
 	}
 	respondJSON(w, http.StatusOK, inst)
@@ -237,7 +237,140 @@ func (h *AdminHandler) DeleteInstance(w http.ResponseWriter, r *http.Request) {
 	userAgent := r.UserAgent()
 
 	if err := h.adminService.DeleteInstance(instanceID, adminID, ipAddress, userAgent); err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		respondInstanceError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]string{"message": "instance deleted"})
+}
+
+func respondInstanceError(w http.ResponseWriter, err error) {
+	var ve *service.ValidationError
+	if errors.As(err, &ve) {
+		respondError(w, http.StatusBadRequest, ve.Error())
+		return
+	}
+	if errors.Is(err, service.ErrInstanceNotFound) {
+		respondError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	respondError(w, http.StatusInternalServerError, "インスタンスの操作に失敗しました")
+}
+
+func (h *AdminHandler) GetInstanceMode(w http.ResponseWriter, r *http.Request) {
+	mode, err := h.adminService.GetInstanceMode()
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "インスタンス設定の取得に失敗しました")
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]string{"mode": mode})
+}
+
+func (h *AdminHandler) UpdateInstanceMode(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Mode string `json:"mode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		respondError(w, http.StatusBadRequest, "リクエスト形式が不正です")
+		return
+	}
+
+	adminID, _ := middleware.GetUserID(r)
+	ipAddress := middleware.GetIPAddress(r)
+	userAgent := r.UserAgent()
+
+	mode, err := h.adminService.UpdateInstanceMode(input.Mode, adminID, ipAddress, userAgent)
+	if err != nil {
+		var ve *service.ValidationError
+		if errors.As(err, &ve) {
+			respondError(w, http.StatusBadRequest, ve.Error())
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "インスタンス設定の更新に失敗しました")
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]string{"mode": mode})
+}
+
+func (h *AdminHandler) ListBlockedInstances(w http.ResponseWriter, r *http.Request) {
+	instances, err := h.adminService.ListBlockedInstances()
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "拒否リストの取得に失敗しました")
+		return
+	}
+	if instances == nil {
+		instances = []model.InstanceBlock{}
+	}
+	respondJSON(w, http.StatusOK, instances)
+}
+
+func (h *AdminHandler) AddBlockedInstance(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Host        string `json:"host"`
+		Description string `json:"description"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		respondError(w, http.StatusBadRequest, "リクエスト形式が不正です")
+		return
+	}
+
+	adminID, _ := middleware.GetUserID(r)
+	ipAddress := middleware.GetIPAddress(r)
+	userAgent := r.UserAgent()
+
+	inst, err := h.adminService.AddBlockedInstance(input.Host, input.Description, adminID, ipAddress, userAgent)
+	if err != nil {
+		var ve *service.ValidationError
+		if errors.As(err, &ve) {
+			respondError(w, http.StatusBadRequest, ve.Error())
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "拒否リストへの追加に失敗しました")
+		return
+	}
+	respondJSON(w, http.StatusCreated, inst)
+}
+
+func (h *AdminHandler) UpdateBlockedInstance(w http.ResponseWriter, r *http.Request) {
+	instanceID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		respondError(w, http.StatusBadRequest, "インスタンスIDが不正です")
+		return
+	}
+
+	var input struct {
+		Enabled     *bool   `json:"enabled"`
+		Description *string `json:"description"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		respondError(w, http.StatusBadRequest, "リクエスト形式が不正です")
+		return
+	}
+
+	adminID, _ := middleware.GetUserID(r)
+	ipAddress := middleware.GetIPAddress(r)
+	userAgent := r.UserAgent()
+
+	inst, err := h.adminService.UpdateBlockedInstance(instanceID, input.Enabled, input.Description, adminID, ipAddress, userAgent)
+	if err != nil {
+		respondInstanceError(w, err)
+		return
+	}
+	respondJSON(w, http.StatusOK, inst)
+}
+
+func (h *AdminHandler) DeleteBlockedInstance(w http.ResponseWriter, r *http.Request) {
+	instanceID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		respondError(w, http.StatusBadRequest, "インスタンスIDが不正です")
+		return
+	}
+
+	adminID, _ := middleware.GetUserID(r)
+	ipAddress := middleware.GetIPAddress(r)
+	userAgent := r.UserAgent()
+
+	if err := h.adminService.DeleteBlockedInstance(instanceID, adminID, ipAddress, userAgent); err != nil {
+		respondInstanceError(w, err)
 		return
 	}
 	respondJSON(w, http.StatusOK, map[string]string{"message": "instance deleted"})
