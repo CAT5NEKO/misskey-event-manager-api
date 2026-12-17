@@ -153,15 +153,15 @@ func TestInstancePolicyModeMatrixAndPreservation(t *testing.T) {
 		}
 	}
 
-	allows, err := env.adminService.ListInstances()
-	if err != nil || len(allows) != 2 {
-		t.Fatalf("allow list after switch = %d, err=%v; want 2", len(allows), err)
+	allows, err := env.adminService.ListInstances(1, 100)
+	if err != nil || allows.TotalCount != 2 || len(allows.Instances) != 2 {
+		t.Fatalf("allow list after switch = %d, err=%v; want 2", allows.TotalCount, err)
 	}
-	blocks, err := env.adminService.ListBlockedInstances()
-	if err != nil || len(blocks) != 3 {
-		t.Fatalf("block list after switch = %d, err=%v; want 3", len(blocks), err)
+	blocks, err := env.adminService.ListBlockedInstances(1, 100)
+	if err != nil || blocks.TotalCount != 3 || len(blocks.Instances) != 3 {
+		t.Fatalf("block list after switch = %d, err=%v; want 3", blocks.TotalCount, err)
 	}
-	if allows[0].ID != allowEnabled.ID && allows[1].ID != allowEnabled.ID {
+	if allows.Instances[0].ID != allowEnabled.ID && allows.Instances[1].ID != allowEnabled.ID {
 		t.Errorf("allow entry changed across mode switch")
 	}
 
@@ -369,6 +369,117 @@ func TestInstanceValidationDuplicatesProtectionAndInjection(t *testing.T) {
 	}
 }
 
+func TestInstancePaginationAndCrossListFlags(t *testing.T) {
+	db := testDB(t)
+	resetInstanceState(t, db)
+	adminID := seedUser(t, db, "pagination-admin")
+	env := newInstanceTestEnv(t, db, nil, false)
+
+	allowHosts := []string{"a1.example", "a2.example", "a3.example", "a4.example", "a5.example"}
+	for _, host := range allowHosts {
+		if _, err := env.adminService.AddInstance(host, "", adminID, "127.0.0.1", "ua"); err != nil {
+			t.Fatalf("add allow %s: %v", host, err)
+		}
+	}
+	blockHosts := []string{"a2.example", "a5.example", "b1.example"}
+	for _, host := range blockHosts {
+		if _, err := env.adminService.AddBlockedInstance(host, "", adminID, "127.0.0.1", "ua"); err != nil {
+			t.Fatalf("add block %s: %v", host, err)
+		}
+	}
+
+	allowPage1, err := env.adminService.ListInstances(1, 2)
+	if err != nil {
+		t.Fatalf("allow page 1: %v", err)
+	}
+	if allowPage1.TotalCount != 5 || allowPage1.Page != 1 || allowPage1.Limit != 2 || len(allowPage1.Instances) != 2 {
+		t.Fatalf("allow page 1 = %+v", allowPage1)
+	}
+	allowPage2, err := env.adminService.ListInstances(2, 2)
+	if err != nil {
+		t.Fatalf("allow page 2: %v", err)
+	}
+	allowPage3, err := env.adminService.ListInstances(3, 2)
+	if err != nil {
+		t.Fatalf("allow page 3: %v", err)
+	}
+	allowPage4, err := env.adminService.ListInstances(4, 2)
+	if err != nil || allowPage4.TotalCount != 5 || len(allowPage4.Instances) != 0 {
+		t.Fatalf("allow page 4 = %+v err=%v", allowPage4, err)
+	}
+	allAllowIDs := map[uuid.UUID]bool{}
+	for _, page := range []*model.PaginatedInstanceAllows{allowPage1, allowPage2, allowPage3} {
+		for _, inst := range page.Instances {
+			if allAllowIDs[inst.ID] {
+				t.Errorf("duplicate allow entry across pages: %s", inst.Host)
+			}
+			allAllowIDs[inst.ID] = true
+		}
+	}
+	if len(allAllowIDs) != 5 {
+		t.Fatalf("allow entries across pages = %d, want 5", len(allAllowIDs))
+	}
+	if len(allowPage2.Instances) != 2 || len(allowPage3.Instances) != 1 {
+		t.Errorf("allow page sizes = %d, %d; want 2, 1", len(allowPage2.Instances), len(allowPage3.Instances))
+	}
+
+	allows, err := env.adminService.ListInstances(1, 100)
+	if err != nil {
+		t.Fatalf("list all allows: %v", err)
+	}
+	allowFlags := map[string]bool{}
+	for _, inst := range allows.Instances {
+		allowFlags[inst.Host] = inst.AlsoInOtherList
+	}
+	for _, host := range []string{"a2.example", "a5.example"} {
+		if !allowFlags[host] {
+			t.Errorf("allow %s AlsoInOtherList = false, want true", host)
+		}
+	}
+	for _, host := range []string{"a1.example", "a3.example", "a4.example"} {
+		if allowFlags[host] {
+			t.Errorf("allow %s AlsoInOtherList = true, want false", host)
+		}
+	}
+
+	blockPage1, err := env.adminService.ListBlockedInstances(1, 2)
+	if err != nil {
+		t.Fatalf("block page 1: %v", err)
+	}
+	blockPage2, err := env.adminService.ListBlockedInstances(2, 2)
+	if err != nil {
+		t.Fatalf("block page 2: %v", err)
+	}
+	if blockPage1.TotalCount != 3 || len(blockPage1.Instances) != 2 || len(blockPage2.Instances) != 1 {
+		t.Fatalf("block pages = total %d, sizes %d/%d", blockPage1.TotalCount, len(blockPage1.Instances), len(blockPage2.Instances))
+	}
+	blocks, err := env.adminService.ListBlockedInstances(1, 100)
+	if err != nil {
+		t.Fatalf("list all blocks: %v", err)
+	}
+	blockFlags := map[string]bool{}
+	for _, inst := range blocks.Instances {
+		blockFlags[inst.Host] = inst.AlsoInOtherList
+	}
+	for _, host := range []string{"a2.example", "a5.example"} {
+		if !blockFlags[host] {
+			t.Errorf("block %s AlsoInOtherList = false, want true", host)
+		}
+	}
+	if blockFlags["b1.example"] {
+		t.Error("block b1.example AlsoInOtherList = true, want false")
+	}
+
+	defaultPage, err := env.adminService.ListInstances(0, 0)
+	if err != nil || defaultPage.Page != 1 || defaultPage.Limit != 20 {
+		t.Errorf("default pagination = page %d limit %d err=%v", defaultPage.Page, defaultPage.Limit, err)
+	}
+	maxPage, err := env.adminService.ListBlockedInstances(1, 1000)
+	if err != nil || maxPage.Limit != 100 {
+		t.Errorf("max pagination limit = %d err=%v, want 100", maxPage.Limit, err)
+	}
+}
+
 func TestInstanceModeAdminEndpoints(t *testing.T) {
 	db := testDB(t)
 	resetInstanceState(t, db)
@@ -459,9 +570,16 @@ func TestInstanceModeAdminEndpoints(t *testing.T) {
 	if rec := call(http.MethodPost, "/admin/instances/blocklist", `{"host":"BLOCKED.EXAMPLE/"}`, adminJWT); rec.Code != http.StatusBadRequest {
 		t.Errorf("duplicate block status = %d, want 400", rec.Code)
 	}
-	rec = call(http.MethodGet, "/admin/instances/blocklist", "", adminJWT)
+	rec = call(http.MethodGet, "/admin/instances/blocklist?page=1&limit=1", "", adminJWT)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"blocked.example"`) {
 		t.Errorf("list block = %d %s", rec.Code, rec.Body.String())
+	}
+	var blockList model.PaginatedInstanceBlocks
+	if err := json.Unmarshal(rec.Body.Bytes(), &blockList); err != nil {
+		t.Fatalf("decode block list: %v", err)
+	}
+	if blockList.TotalCount != 1 || blockList.Page != 1 || blockList.Limit != 1 || len(blockList.Instances) != 1 {
+		t.Errorf("block list payload = %+v", blockList)
 	}
 	if rec := call(http.MethodPut, "/admin/instances/blocklist/"+created.ID.String(), `{"enabled":false}`, adminJWT); rec.Code != http.StatusOK {
 		t.Errorf("update block status = %d, want 200", rec.Code)
@@ -473,6 +591,17 @@ func TestInstanceModeAdminEndpoints(t *testing.T) {
 	protected := &model.InstanceAllow{Host: "protected.example", Enabled: true, Protected: true}
 	if err := env.instanceRepo.Create(protected); err != nil {
 		t.Fatalf("seed protected: %v", err)
+	}
+	rec = call(http.MethodGet, "/admin/instances?page=0&limit=1000", "", adminJWT)
+	if rec.Code != http.StatusOK {
+		t.Errorf("list allow status = %d", rec.Code)
+	}
+	var allowList model.PaginatedInstanceAllows
+	if err := json.Unmarshal(rec.Body.Bytes(), &allowList); err != nil {
+		t.Fatalf("decode allow list: %v", err)
+	}
+	if allowList.Page != 1 || allowList.Limit != 100 || allowList.TotalCount != 1 || len(allowList.Instances) != 1 {
+		t.Errorf("allow list payload = %+v", allowList)
 	}
 	if rec := call(http.MethodPut, "/admin/instances/"+protected.ID.String(), `{"enabled":false}`, adminJWT); rec.Code != http.StatusBadRequest {
 		t.Errorf("disable protected status = %d, want 400", rec.Code)
