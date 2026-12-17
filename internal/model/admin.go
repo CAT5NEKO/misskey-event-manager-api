@@ -7,12 +7,32 @@ import (
 	"github.com/google/uuid"
 )
 
+const (
+	InstanceModeSettingKey = "instances.mode"
+	InstanceModeAllowlist  = "allowlist"
+	InstanceModeBlocklist  = "blocklist"
+)
+
+func IsValidInstanceMode(mode string) bool {
+	return mode == InstanceModeAllowlist || mode == InstanceModeBlocklist
+}
+
 type InstanceAllow struct {
 	ID          uuid.UUID `json:"id"`
 	Host        string    `json:"host"`
 	Description *string   `json:"description"`
 	Enabled     bool      `json:"enabled"`
 	Protected   bool      `json:"protected"`
+	CreatedBy   uuid.UUID `json:"created_by"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+type InstanceBlock struct {
+	ID          uuid.UUID `json:"id"`
+	Host        string    `json:"host"`
+	Description *string   `json:"description"`
+	Enabled     bool      `json:"enabled"`
 	CreatedBy   uuid.UUID `json:"created_by"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
