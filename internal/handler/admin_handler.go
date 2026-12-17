@@ -158,16 +158,31 @@ func (h *AdminHandler) DeleteEvent(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]string{"message": "event deleted"})
 }
 
+func parseInstancePagination(r *http.Request) (int, int) {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if page < 1 {
+		page = 1
+	}
+	if limit <= 0 {
+		limit = 20
+	} else if limit > 100 {
+		limit = 100
+	}
+	return page, limit
+}
+
 func (h *AdminHandler) ListInstances(w http.ResponseWriter, r *http.Request) {
-	instances, err := h.adminService.ListInstances()
+	page, limit := parseInstancePagination(r)
+	result, err := h.adminService.ListInstances(page, limit)
 	if err != nil {
-		respondError(w, http.StatusInternalServerError, err.Error())
+		respondError(w, http.StatusInternalServerError, "許可リストの取得に失敗しました")
 		return
 	}
-	if instances == nil {
-		instances = []model.InstanceAllow{}
+	if result.Instances == nil {
+		result.Instances = []model.InstanceAllow{}
 	}
-	respondJSON(w, http.StatusOK, instances)
+	respondJSON(w, http.StatusOK, result)
 }
 
 func (h *AdminHandler) AddInstance(w http.ResponseWriter, r *http.Request) {
@@ -292,15 +307,16 @@ func (h *AdminHandler) UpdateInstanceMode(w http.ResponseWriter, r *http.Request
 }
 
 func (h *AdminHandler) ListBlockedInstances(w http.ResponseWriter, r *http.Request) {
-	instances, err := h.adminService.ListBlockedInstances()
+	page, limit := parseInstancePagination(r)
+	result, err := h.adminService.ListBlockedInstances(page, limit)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "拒否リストの取得に失敗しました")
 		return
 	}
-	if instances == nil {
-		instances = []model.InstanceBlock{}
+	if result.Instances == nil {
+		result.Instances = []model.InstanceBlock{}
 	}
-	respondJSON(w, http.StatusOK, instances)
+	respondJSON(w, http.StatusOK, result)
 }
 
 func (h *AdminHandler) AddBlockedInstance(w http.ResponseWriter, r *http.Request) {

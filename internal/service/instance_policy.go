@@ -38,3 +38,17 @@ func validateInstanceDescription(description string) (*string, error) {
 	}
 	return &trimmed, nil
 }
+
+func updatedInstanceDescription(description *string) (*string, error) {
+	if description == nil {
+		return nil, nil
+	}
+	return validateInstanceDescription(*description)
+}
+
+func instanceDuplicateError(err error, message string) error {
+	if errors.Is(err, repository.ErrInstanceAlreadyExists) {
+		return &ValidationError{Message: message}
+	}
+	return err
+}

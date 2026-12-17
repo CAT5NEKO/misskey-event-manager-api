@@ -2,7 +2,6 @@ package service
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 	"unicode/utf8"
@@ -156,8 +155,28 @@ func (s *AdminService) DeleteEvent(eventID, adminID uuid.UUID, ipAddress, userAg
 	return nil
 }
 
-func (s *AdminService) ListInstances() ([]model.InstanceAllow, error) {
-	return s.instanceRepo.List()
+func normalizeInstancePagination(page, limit int) (int, int) {
+	if page < 1 {
+		page = 1
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	return page, limit
+}
+
+func (s *AdminService) ListInstances(page, limit int) (*model.PaginatedInstanceAllows, error) {
+	page, limit = normalizeInstancePagination(page, limit)
+	instances, total, err := s.instanceRepo.List(page, limit)
+	if err != nil {
+		return nil, err
+	}
+	return &model.PaginatedInstanceAllows{
+		Instances: instances, TotalCount: total, Page: page, Limit: limit,
+	}, nil
 }
 
 func (s *AdminService) AddInstance(host, description string, adminID uuid.UUID, ipAddress, userAgent string) (*model.InstanceAllow, error) {
@@ -183,10 +202,7 @@ func (s *AdminService) AddInstance(host, description string, adminID uuid.UUID, 
 		CreatedBy:   adminID,
 	}
 	if err := s.instanceRepo.Create(&inst); err != nil {
-		if errors.Is(err, repository.ErrInstanceAlreadyExists) {
-			return nil, &ValidationError{Message: "このインスタンスはすでに許可リストに登録されています"}
-		}
-		return nil, err
+		return nil, instanceDuplicateError(err, "このインスタンスはすでに許可リストに登録されています")
 	}
 	s.logAudit(adminID, "instance.add", "instance", &inst.ID, ipAddress, userAgent, nil)
 	return &inst, nil
@@ -206,11 +222,11 @@ func (s *AdminService) UpdateInstance(instanceID uuid.UUID, enabled *bool, descr
 	if enabled != nil {
 		inst.Enabled = *enabled
 	}
-	if description != nil {
-		desc, err := validateInstanceDescription(*description)
-		if err != nil {
-			return nil, err
-		}
+	desc, err := updatedInstanceDescription(description)
+	if err != nil {
+		return nil, err
+	}
+	if desc != nil {
 		inst.Description = desc
 	}
 	if err := s.instanceRepo.Update(inst); err != nil {
@@ -238,8 +254,15 @@ func (s *AdminService) DeleteInstance(instanceID, adminID uuid.UUID, ipAddress, 
 	return nil
 }
 
-func (s *AdminService) ListBlockedInstances() ([]model.InstanceBlock, error) {
-	return s.instanceRepo.ListBlocks()
+func (s *AdminService) ListBlockedInstances(page, limit int) (*model.PaginatedInstanceBlocks, error) {
+	page, limit = normalizeInstancePagination(page, limit)
+	instances, total, err := s.instanceRepo.ListBlocks(page, limit)
+	if err != nil {
+		return nil, err
+	}
+	return &model.PaginatedInstanceBlocks{
+		Instances: instances, TotalCount: total, Page: page, Limit: limit,
+	}, nil
 }
 
 func (s *AdminService) AddBlockedInstance(host, description string, adminID uuid.UUID, ipAddress, userAgent string) (*model.InstanceBlock, error) {
@@ -265,10 +288,7 @@ func (s *AdminService) AddBlockedInstance(host, description string, adminID uuid
 		CreatedBy:   adminID,
 	}
 	if err := s.instanceRepo.CreateBlock(&inst); err != nil {
-		if errors.Is(err, repository.ErrInstanceAlreadyExists) {
-			return nil, &ValidationError{Message: "このインスタンスはすでに拒否リストに登録されています"}
-		}
-		return nil, err
+		return nil, instanceDuplicateError(err, "このインスタンスはすでに拒否リストに登録されています")
 	}
 	s.logAudit(adminID, "instance.block.add", "instance", &inst.ID, ipAddress, userAgent, nil)
 	return &inst, nil
@@ -285,11 +305,11 @@ func (s *AdminService) UpdateBlockedInstance(instanceID uuid.UUID, enabled *bool
 	if enabled != nil {
 		inst.Enabled = *enabled
 	}
-	if description != nil {
-		desc, err := validateInstanceDescription(*description)
-		if err != nil {
-			return nil, err
-		}
+	desc, err := updatedInstanceDescription(description)
+	if err != nil {
+		return nil, err
+	}
+	if desc != nil {
 		inst.Description = desc
 	}
 	if err := s.instanceRepo.UpdateBlock(inst); err != nil {
