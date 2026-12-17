@@ -369,6 +369,72 @@ func TestInstanceValidationDuplicatesProtectionAndInjection(t *testing.T) {
 	}
 }
 
+func TestInstanceBlocklistProtectsAdminInstances(t *testing.T) {
+	db := testDB(t)
+	resetInstanceState(t, db)
+	admin1, _ := seedDayUserState(t, db, "protected-admin-1", true, false)
+	admin2, _ := seedDayUserState(t, db, "protected-admin-2", true, false)
+	regular, _ := seedDayUserState(t, db, "regular-user", true, false)
+	if _, err := db.Exec(`UPDATE users SET misskey_host='admin1.example', is_admin=true WHERE id=$1`, admin1); err != nil {
+		t.Fatalf("configure admin1: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE users SET misskey_host='admin2.example', is_admin=true WHERE id=$1`, admin2); err != nil {
+		t.Fatalf("configure admin2: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE users SET misskey_host='regular.example' WHERE id=$1`, regular); err != nil {
+		t.Fatalf("configure regular: %v", err)
+	}
+	env := newInstanceTestEnv(t, db, nil, false)
+
+	for _, host := range []string{"admin1.example", "https://ADMIN1.example/", "admin2.example"} {
+		if _, err := env.adminService.AddBlockedInstance(host, "", admin1, "127.0.0.1", "ua"); err == nil {
+			t.Errorf("admin host %q was added to reject list", host)
+		} else {
+			var ve *service.ValidationError
+			if !errors.As(err, &ve) {
+				t.Errorf("admin host %q error = %v, want ValidationError", host, err)
+			}
+		}
+	}
+	if row, err := env.instanceRepo.FindBlockByHost("admin1.example"); err != nil || row != nil {
+		t.Fatalf("admin host row persisted: %+v err=%v", row, err)
+	}
+	if _, err := env.adminService.AddBlockedInstance("regular.example", "", admin1, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("regular host rejected: %v", err)
+	}
+
+	legacy := &model.InstanceBlock{Host: "admin1.example", Enabled: true}
+	if err := env.instanceRepo.CreateBlock(legacy); err != nil {
+		t.Fatalf("seed legacy admin block: %v", err)
+	}
+	if _, err := env.adminService.UpdateInstanceMode(model.InstanceModeBlocklist, admin1, "127.0.0.1", "ua"); err == nil {
+		t.Fatal("mode switch succeeded while enabled block contained admin host")
+	} else {
+		var ve *service.ValidationError
+		if !errors.As(err, &ve) {
+			t.Errorf("mode switch error = %v, want ValidationError", err)
+		}
+	}
+	mode, err := env.adminService.GetInstanceMode()
+	if err != nil || mode != model.InstanceModeAllowlist {
+		t.Fatalf("mode after rejected switch = %q err=%v, want allowlist", mode, err)
+	}
+
+	storedLegacy, err := env.instanceRepo.FindBlockByID(legacy.ID)
+	if err != nil || storedLegacy == nil {
+		t.Fatalf("reload legacy block: %v", err)
+	}
+	if _, err := env.adminService.UpdateBlockedInstance(legacy.ID, boolPtr(false), nil, admin1, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("disabling legacy admin block failed: %v", err)
+	}
+	if _, err := env.adminService.UpdateBlockedInstance(legacy.ID, boolPtr(true), nil, admin1, "127.0.0.1", "ua"); err == nil {
+		t.Fatal("re-enabling legacy admin block succeeded")
+	}
+	if _, err := env.adminService.UpdateInstanceMode(model.InstanceModeBlocklist, admin1, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("mode switch with only disabled admin block failed: %v", err)
+	}
+}
+
 func TestInstancePaginationAndCrossListFlags(t *testing.T) {
 	db := testDB(t)
 	resetInstanceState(t, db)
@@ -558,6 +624,9 @@ func TestInstanceModeAdminEndpoints(t *testing.T) {
 
 	if rec := call(http.MethodPost, "/admin/instances/blocklist", `{"host":"bad/path"}`, adminJWT); rec.Code != http.StatusBadRequest {
 		t.Errorf("invalid block host status = %d, want 400", rec.Code)
+	}
+	if rec := call(http.MethodPost, "/admin/instances/blocklist", `{"host":"misskey.example"}`, adminJWT); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "管理者が利用しているインスタンスは拒否リストに登録できません") {
+		t.Errorf("self admin host block response = %d %s", rec.Code, rec.Body.String())
 	}
 	rec = call(http.MethodPost, "/admin/instances/blocklist", `{"host":"blocked.example","description":"spam"}`, adminJWT)
 	if rec.Code != http.StatusCreated {
