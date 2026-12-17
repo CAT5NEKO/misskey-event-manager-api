@@ -2,11 +2,13 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 	"unicode/utf8"
 
 	"miSchedule/internal/config"
+	"miSchedule/internal/hostutil"
 	"miSchedule/internal/model"
 	"miSchedule/internal/repository"
 
@@ -159,13 +161,31 @@ func (s *AdminService) ListInstances() ([]model.InstanceAllow, error) {
 }
 
 func (s *AdminService) AddInstance(host, description string, adminID uuid.UUID, ipAddress, userAgent string) (*model.InstanceAllow, error) {
+	normalizedHost, err := hostutil.ValidateAndNormalize(host)
+	if err != nil {
+		return nil, &ValidationError{Message: "インスタンスのホスト形式が不正です"}
+	}
+	desc, err := validateInstanceDescription(description)
+	if err != nil {
+		return nil, err
+	}
+	existing, err := s.instanceRepo.FindByHost(normalizedHost)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		return nil, &ValidationError{Message: "このインスタンスはすでに許可リストに登録されています"}
+	}
 	inst := model.InstanceAllow{
-		Host:        host,
-		Description: &description,
+		Host:        normalizedHost,
+		Description: desc,
 		Enabled:     true,
 		CreatedBy:   adminID,
 	}
 	if err := s.instanceRepo.Create(&inst); err != nil {
+		if errors.Is(err, repository.ErrInstanceAlreadyExists) {
+			return nil, &ValidationError{Message: "このインスタンスはすでに許可リストに登録されています"}
+		}
 		return nil, err
 	}
 	s.logAudit(adminID, "instance.add", "instance", &inst.ID, ipAddress, userAgent, nil)
@@ -174,14 +194,24 @@ func (s *AdminService) AddInstance(host, description string, adminID uuid.UUID, 
 
 func (s *AdminService) UpdateInstance(instanceID uuid.UUID, enabled *bool, description *string, adminID uuid.UUID, ipAddress, userAgent string) (*model.InstanceAllow, error) {
 	inst, err := s.instanceRepo.FindByID(instanceID)
-	if err != nil || inst == nil {
-		return nil, fmt.Errorf("インスタンスが見つかりません")
+	if err != nil {
+		return nil, err
+	}
+	if inst == nil {
+		return nil, ErrInstanceNotFound
+	}
+	if inst.Protected && enabled != nil && !*enabled {
+		return nil, &ValidationError{Message: "保護されたインスタンスは無効化できません"}
 	}
 	if enabled != nil {
 		inst.Enabled = *enabled
 	}
 	if description != nil {
-		inst.Description = description
+		desc, err := validateInstanceDescription(*description)
+		if err != nil {
+			return nil, err
+		}
+		inst.Description = desc
 	}
 	if err := s.instanceRepo.Update(inst); err != nil {
 		return nil, err
@@ -192,17 +222,115 @@ func (s *AdminService) UpdateInstance(instanceID uuid.UUID, enabled *bool, descr
 
 func (s *AdminService) DeleteInstance(instanceID, adminID uuid.UUID, ipAddress, userAgent string) error {
 	inst, err := s.instanceRepo.FindByID(instanceID)
-	if err != nil || inst == nil {
-		return fmt.Errorf("インスタンスが見つかりません")
+	if err != nil {
+		return err
+	}
+	if inst == nil {
+		return ErrInstanceNotFound
 	}
 	if inst.Protected {
-		return fmt.Errorf("保護されたインスタンスは削除できません")
+		return &ValidationError{Message: "保護されたインスタンスは削除できません"}
 	}
 	if err := s.instanceRepo.Delete(instanceID); err != nil {
 		return err
 	}
 	s.logAudit(adminID, "instance.delete", "instance", &instanceID, ipAddress, userAgent, nil)
 	return nil
+}
+
+func (s *AdminService) ListBlockedInstances() ([]model.InstanceBlock, error) {
+	return s.instanceRepo.ListBlocks()
+}
+
+func (s *AdminService) AddBlockedInstance(host, description string, adminID uuid.UUID, ipAddress, userAgent string) (*model.InstanceBlock, error) {
+	normalizedHost, err := hostutil.ValidateAndNormalize(host)
+	if err != nil {
+		return nil, &ValidationError{Message: "インスタンスのホスト形式が不正です"}
+	}
+	desc, err := validateInstanceDescription(description)
+	if err != nil {
+		return nil, err
+	}
+	existing, err := s.instanceRepo.FindBlockByHost(normalizedHost)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		return nil, &ValidationError{Message: "このインスタンスはすでに拒否リストに登録されています"}
+	}
+	inst := model.InstanceBlock{
+		Host:        normalizedHost,
+		Description: desc,
+		Enabled:     true,
+		CreatedBy:   adminID,
+	}
+	if err := s.instanceRepo.CreateBlock(&inst); err != nil {
+		if errors.Is(err, repository.ErrInstanceAlreadyExists) {
+			return nil, &ValidationError{Message: "このインスタンスはすでに拒否リストに登録されています"}
+		}
+		return nil, err
+	}
+	s.logAudit(adminID, "instance.block.add", "instance", &inst.ID, ipAddress, userAgent, nil)
+	return &inst, nil
+}
+
+func (s *AdminService) UpdateBlockedInstance(instanceID uuid.UUID, enabled *bool, description *string, adminID uuid.UUID, ipAddress, userAgent string) (*model.InstanceBlock, error) {
+	inst, err := s.instanceRepo.FindBlockByID(instanceID)
+	if err != nil {
+		return nil, err
+	}
+	if inst == nil {
+		return nil, ErrInstanceNotFound
+	}
+	if enabled != nil {
+		inst.Enabled = *enabled
+	}
+	if description != nil {
+		desc, err := validateInstanceDescription(*description)
+		if err != nil {
+			return nil, err
+		}
+		inst.Description = desc
+	}
+	if err := s.instanceRepo.UpdateBlock(inst); err != nil {
+		return nil, err
+	}
+	s.logAudit(adminID, "instance.block.update", "instance", &instanceID, ipAddress, userAgent, nil)
+	return inst, nil
+}
+
+func (s *AdminService) DeleteBlockedInstance(instanceID, adminID uuid.UUID, ipAddress, userAgent string) error {
+	inst, err := s.instanceRepo.FindBlockByID(instanceID)
+	if err != nil {
+		return err
+	}
+	if inst == nil {
+		return ErrInstanceNotFound
+	}
+	if err := s.instanceRepo.DeleteBlock(instanceID); err != nil {
+		return err
+	}
+	s.logAudit(adminID, "instance.block.delete", "instance", &instanceID, ipAddress, userAgent, nil)
+	return nil
+}
+
+func (s *AdminService) GetInstanceMode() (string, error) {
+	return readInstanceMode(s.settingRepo)
+}
+
+func (s *AdminService) UpdateInstanceMode(mode string, adminID uuid.UUID, ipAddress, userAgent string) (string, error) {
+	if !model.IsValidInstanceMode(mode) {
+		return "", &ValidationError{Message: "インスタンスの許可方式が不正です"}
+	}
+	encoded, err := json.Marshal(mode)
+	if err != nil {
+		return "", err
+	}
+	if err := s.settingRepo.Upsert(model.InstanceModeSettingKey, json.RawMessage(encoded), adminID); err != nil {
+		return "", err
+	}
+	s.logAudit(adminID, "instance.mode.update", "instance", nil, ipAddress, userAgent, map[string]interface{}{"mode": mode})
+	return mode, nil
 }
 
 func (s *AdminService) ListAuditLogs(params model.AuditLogListParams) (*model.PaginatedAuditLogs, error) {
@@ -275,6 +403,11 @@ func validateSetting(key string, value json.RawMessage) error {
 		if err := json.Unmarshal(value, &allow); err != nil {
 			return &ValidationError{Message: "自己削除設定は真偽値で指定してください"}
 		}
+	case model.InstanceModeSettingKey:
+		var mode string
+		if err := json.Unmarshal(value, &mode); err != nil || !model.IsValidInstanceMode(mode) {
+			return &ValidationError{Message: "インスタンスの許可方式が不正です"}
+		}
 	default:
 		return &ValidationError{Message: fmt.Sprintf("不明な設定キーです: %s", key)}
 	}
@@ -288,7 +421,11 @@ func (s *AdminService) CleanupAuditLogs() error {
 
 func (s *AdminService) SeedInstances() {
 	go func() {
-		for _, host := range s.cfg.AllowedInstances {
+		for _, rawHost := range s.cfg.AllowedInstances {
+			host, err := hostutil.ValidateAndNormalize(rawHost)
+			if err != nil {
+				continue
+			}
 			existing, _ := s.instanceRepo.FindByHost(host)
 			if existing == nil {
 				s.instanceRepo.Create(&model.InstanceAllow{
