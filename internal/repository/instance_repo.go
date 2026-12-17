@@ -232,3 +232,16 @@ func (r *InstanceRepo) IsHostBlocked(host string) (bool, error) {
 	).Scan(&count)
 	return count > 0, err
 }
+
+func (r *InstanceRepo) HasEnabledAdminBlock() (bool, error) {
+	var exists bool
+	err := r.db.QueryRow(
+		`SELECT EXISTS (
+			SELECT 1
+			FROM instance_blocklist b
+			JOIN users u ON LOWER(u.misskey_host) = LOWER(b.host)
+			WHERE b.enabled = true AND u.is_admin = true AND u.is_active = true
+		)`,
+	).Scan(&exists)
+	return exists, err
+}

@@ -157,6 +157,18 @@ func (r *UserRepo) List(page, limit int, search string) ([]model.User, int, erro
 	return users, total, nil
 }
 
+func (r *UserRepo) HasActiveAdminOnHost(host string) (bool, error) {
+	var exists bool
+	err := r.db.QueryRow(
+		`SELECT EXISTS (
+			SELECT 1 FROM users
+			WHERE LOWER(misskey_host) = $1 AND is_admin = true AND is_active = true
+		)`,
+		strings.ToLower(host),
+	).Scan(&exists)
+	return exists, err
+}
+
 func (r *UserRepo) CountActiveAdmins() (int, error) {
 	var count int
 	err := r.db.QueryRow(`SELECT COUNT(*) FROM users WHERE is_admin = true AND is_active = true`).Scan(&count)

@@ -270,6 +270,13 @@ func (s *AdminService) AddBlockedInstance(host, description string, adminID uuid
 	if err != nil {
 		return nil, &ValidationError{Message: "インスタンスのホスト形式が不正です"}
 	}
+	hasAdmin, err := s.userRepo.HasActiveAdminOnHost(normalizedHost)
+	if err != nil {
+		return nil, err
+	}
+	if hasAdmin {
+		return nil, &ValidationError{Message: "管理者が利用しているインスタンスは拒否リストに登録できません"}
+	}
 	desc, err := validateInstanceDescription(description)
 	if err != nil {
 		return nil, err
@@ -301,6 +308,15 @@ func (s *AdminService) UpdateBlockedInstance(instanceID uuid.UUID, enabled *bool
 	}
 	if inst == nil {
 		return nil, ErrInstanceNotFound
+	}
+	if enabled != nil && *enabled {
+		hasAdmin, err := s.userRepo.HasActiveAdminOnHost(inst.Host)
+		if err != nil {
+			return nil, err
+		}
+		if hasAdmin {
+			return nil, &ValidationError{Message: "管理者が利用しているインスタンスは拒否リストに登録できません"}
+		}
 	}
 	if enabled != nil {
 		inst.Enabled = *enabled
@@ -341,6 +357,15 @@ func (s *AdminService) GetInstanceMode() (string, error) {
 func (s *AdminService) UpdateInstanceMode(mode string, adminID uuid.UUID, ipAddress, userAgent string) (string, error) {
 	if !model.IsValidInstanceMode(mode) {
 		return "", &ValidationError{Message: "インスタンスの許可方式が不正です"}
+	}
+	if mode == model.InstanceModeBlocklist {
+		hasAdminBlock, err := s.instanceRepo.HasEnabledAdminBlock()
+		if err != nil {
+			return "", err
+		}
+		if hasAdminBlock {
+			return "", &ValidationError{Message: "管理者が利用しているインスタンスが拒否リストに含まれているため切り替えできません"}
+		}
 	}
 	encoded, err := json.Marshal(mode)
 	if err != nil {
