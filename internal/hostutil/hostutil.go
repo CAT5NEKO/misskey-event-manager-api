@@ -9,6 +9,27 @@ import (
 
 var ErrInvalidHost = errors.New("invalid instance host")
 
+func IsLocalOrPrivateHost(host string) bool {
+	normalized := Normalize(host)
+	if normalized == "" {
+		return true
+	}
+	hostname := normalized
+	if splitHost, _, err := net.SplitHostPort(normalized); err == nil {
+		hostname = splitHost
+	}
+	hostname = strings.TrimSuffix(strings.ToLower(strings.Trim(hostname, "[]")), ".")
+	if hostname == "localhost" || strings.HasSuffix(hostname, ".localhost") ||
+		strings.HasSuffix(hostname, ".local") || strings.HasSuffix(hostname, ".internal") {
+		return true
+	}
+	if ip := net.ParseIP(hostname); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+			ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+	}
+	return false
+}
+
 func Normalize(host string) string {
 	host = strings.TrimSpace(host)
 	lower := strings.ToLower(host)

@@ -68,6 +68,27 @@ func TestValidateAndNormalizeRejectsInvalidHosts(t *testing.T) {
 	}
 }
 
+func TestIsLocalOrPrivateHost(t *testing.T) {
+	locals := []string{
+		"localhost", "localhost:3000", "http://localhost:3000/", "sub.localhost",
+		"host.docker.internal", "metadata.google.internal", "misskey.local",
+		"127.0.0.1", "127.0.0.1:3000", "10.0.0.1", "10.0.0.1:3000",
+		"172.16.0.1", "192.168.1.1", "169.254.169.254", "0.0.0.0",
+		"::1", "[::1]", "", "   ",
+	}
+	for _, host := range locals {
+		if !IsLocalOrPrivateHost(host) {
+			t.Errorf("IsLocalOrPrivateHost(%q) = false, want true", host)
+		}
+	}
+	public := []string{"example.com", "misskey.io", "localhost.example.com", "8.8.8.8", "2001:4860:4860::8888"}
+	for _, host := range public {
+		if IsLocalOrPrivateHost(host) {
+			t.Errorf("IsLocalOrPrivateHost(%q) = true, want false", host)
+		}
+	}
+}
+
 func TestValidateAndNormalizeLengthBoundaries(t *testing.T) {
 	label63 := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	host253 := label63 + "." + label63 + "." + label63 + "." + strings.Repeat("a", 61)
