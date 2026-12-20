@@ -449,6 +449,45 @@ func (r *EventRepo) ResetNotifiedAt(eventID uuid.UUID) error {
 	return err
 }
 
+func (r *EventRepo) ResetDeadlineNotificationState(eventID uuid.UUID) error {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(
+		`UPDATE events SET notified_at = '{}', decision_notified_at = NULL WHERE id = $1`,
+		eventID,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(
+		`DELETE FROM event_notification_deliveries
+		WHERE event_id = $1 AND notification_type IN ('reminder', 'decision')`,
+		eventID,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *EventRepo) ClaimEventNotification(eventID, userID uuid.UUID, notificationType string, timingMinutes int) (bool, error) {
+	res, err := r.db.Exec(
+		`INSERT INTO event_notification_deliveries (event_id, user_id, notification_type, timing_minutes)
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (event_id, user_id, notification_type, timing_minutes) DO NOTHING`,
+		eventID, userID, notificationType, timingMinutes,
+	)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected == 1, nil
+}
+
 func (r *EventRepo) SetNotifiedAt(eventID uuid.UUID, notifiedAt model.TimeArray) error {
 	_, err := r.db.Exec(`UPDATE events SET notified_at = $1 WHERE id = $2`, notifiedAt, eventID)
 	return err

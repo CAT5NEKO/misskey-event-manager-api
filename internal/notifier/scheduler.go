@@ -188,6 +188,20 @@ func (ns *NotificationScheduler) cycle(interval time.Duration) {
 	time.Sleep(nextNotifyDelay(events, interval, time.Now()))
 }
 
+func claimAndSend(claim func() (bool, error), send func() bool) (int, int, error) {
+	claimed, err := claim()
+	if err != nil {
+		return 1, 0, err
+	}
+	if !claimed {
+		return 0, 0, nil
+	}
+	if send() {
+		return 1, 1, nil
+	}
+	return 1, 0, nil
+}
+
 func (ns *NotificationScheduler) notifyDecisionsDue() {
 	events, err := ns.eventRepo.FindEventsNeedingDecisionNotification()
 	if err != nil {
@@ -213,7 +227,20 @@ func (ns *NotificationScheduler) notifyDecisionsDue() {
 			continue
 		}
 		body := buildDecisionNotificationBody(event.Title, event.ID, ns.cfg.PublicURL)
-		if ns.sendNotification(creator.MisskeyHost, token, body) {
+		attempted, succeeded, err := claimAndSend(
+			func() (bool, error) {
+				return ns.eventRepo.ClaimEventNotification(event.ID, creator.ID, "decision", 0)
+			},
+			func() bool {
+				return ns.sendNotification(creator.MisskeyHost, token, body)
+			},
+		)
+		if err != nil {
+			log.Printf("failed to claim decision notification for event %s: %v", event.ID, err)
+			ns.fail(key, persist)
+			continue
+		}
+		if attempted == 0 || succeeded == 1 {
 			ns.finish(key, persist)
 		} else {
 			ns.fail(key, persist)
@@ -279,10 +306,19 @@ func (ns *NotificationScheduler) notifyFinalizeDue() {
 				continue
 			}
 
-			attempted++
-			if ns.sendNotification(user.MisskeyHost, token, body) {
-				succeeded++
+			recipientAttempted, recipientSucceeded, err := claimAndSend(
+				func() (bool, error) {
+					return ns.eventRepo.ClaimEventNotification(event.ID, user.ID, "finalize", 0)
+				},
+				func() bool {
+					return ns.sendNotification(user.MisskeyHost, token, body)
+				},
+			)
+			if err != nil {
+				log.Printf("failed to claim finalize notification for event %s user %s: %v", event.ID, user.ID, err)
 			}
+			attempted += recipientAttempted
+			succeeded += recipientSucceeded
 		}
 
 		if attempted == 0 || succeeded == attempted {
@@ -421,11 +457,20 @@ func (ns *NotificationScheduler) trySendNotifications(event model.Event, timingM
 	attempted := 0
 	succeeded := 0
 
-	send := func(host, token string) {
-		attempted++
-		if ns.sendSingleNotification(host, token, event.Title, event.ID, timingMin) {
-			succeeded++
+	send := func(user *model.User, token string) {
+		recipientAttempted, recipientSucceeded, err := claimAndSend(
+			func() (bool, error) {
+				return ns.eventRepo.ClaimEventNotification(event.ID, user.ID, "reminder", timingMin)
+			},
+			func() bool {
+				return ns.sendSingleNotification(user.MisskeyHost, token, event.Title, event.ID, timingMin)
+			},
+		)
+		if err != nil {
+			log.Printf("failed to claim reminder notification for event %s user %s: %v", event.ID, user.ID, err)
 		}
+		attempted += recipientAttempted
+		succeeded += recipientSucceeded
 	}
 
 	creator, err := ns.userRepo.FindByID(event.CreatorID)
@@ -433,7 +478,7 @@ func (ns *NotificationScheduler) trySendNotifications(event model.Event, timingM
 		token, err := ns.userRepo.DecryptToken(creator)
 		if err == nil {
 			handled[creator.ID] = true
-			send(creator.MisskeyHost, token)
+			send(creator, token)
 		}
 	}
 
@@ -463,7 +508,7 @@ func (ns *NotificationScheduler) trySendNotifications(event model.Event, timingM
 		}
 
 		handled[user.ID] = true
-		send(user.MisskeyHost, token)
+		send(user, token)
 	}
 
 	return attempted, succeeded
