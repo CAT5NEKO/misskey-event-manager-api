@@ -131,16 +131,31 @@ type eventListQuery struct {
 
 const eventEffectiveExpiry = `CASE WHEN schedule_mode = 'ambiguous' AND finalized_at IS NULL THEN NULL
 		WHEN schedule_mode = 'ambiguous' AND finalized_at IS NOT NULL THEN event_date
-		ELSE COALESCE(deadline, event_date) END`
+		ELSE COALESCE(event_date, deadline) END`
 
 const eventEffectiveExpiryAliased = `CASE WHEN e.schedule_mode = 'ambiguous' AND e.finalized_at IS NULL THEN NULL
 		WHEN e.schedule_mode = 'ambiguous' AND e.finalized_at IS NOT NULL THEN e.event_date
-		ELSE COALESCE(e.deadline, e.event_date) END`
+		ELSE COALESCE(e.event_date, e.deadline) END`
 
-func eventListFilterSQL(filter string) string {
+const (
+	eventNeedsFinalizeCondition = `(e.status = 'active' AND e.schedule_mode = 'ambiguous' AND e.finalized_at IS NULL AND e.deadline IS NOT NULL AND e.deadline <= NOW())`
+	eventConfirmedCondition     = `(e.status = 'active' AND ((e.schedule_mode = 'ambiguous' AND e.finalized_at IS NOT NULL AND (e.event_date IS NULL OR e.event_date > NOW())) OR (e.schedule_mode <> 'ambiguous' AND e.event_date IS NOT NULL AND e.event_date > NOW() AND e.deadline IS NOT NULL AND e.deadline <= NOW())))`
+	eventRecruitingCondition    = `(e.status = 'active' AND ((e.schedule_mode = 'ambiguous' AND e.finalized_at IS NULL AND (e.deadline IS NULL OR e.deadline > NOW())) OR (e.schedule_mode <> 'ambiguous' AND (e.event_date IS NULL OR e.event_date > NOW()) AND (e.deadline IS NULL OR e.deadline > NOW()))))`
+)
+
+func eventListFilterSQL(filter string, creatorArg int) string {
 	switch filter {
-	case "active":
+	case "active", "upcoming":
 		return " AND e.status = 'active' AND (" + eventEffectiveExpiryAliased + " IS NULL OR " + eventEffectiveExpiryAliased + " > NOW())"
+	case "recruiting":
+		return " AND " + eventRecruitingCondition
+	case "confirmed":
+		return " AND " + eventConfirmedCondition
+	case "needs_finalize":
+		if creatorArg <= 0 {
+			return ""
+		}
+		return " AND " + eventNeedsFinalizeCondition + fmt.Sprintf(" AND e.creator_id = $%d", creatorArg)
 	case "past":
 		return " AND (e.status IN ('completed', 'cancelled') OR (e.status = 'active' AND " + eventEffectiveExpiryAliased + " IS NOT NULL AND " + eventEffectiveExpiryAliased + " <= NOW()))"
 	}
@@ -148,8 +163,6 @@ func eventListFilterSQL(filter string) string {
 }
 
 func buildEventListQuery(filterStatus, filter string, userID uuid.UUID, participating bool, limit, offset int) eventListQuery {
-	filterSQL := eventListFilterSQL(filter)
-
 	if participating {
 		args := []interface{}{userID}
 		where := " WHERE ep.user_id = $1"
@@ -157,7 +170,7 @@ func buildEventListQuery(filterStatus, filter string, userID uuid.UUID, particip
 			args = append(args, filterStatus)
 			where += fmt.Sprintf(" AND e.status = $%d", len(args))
 		}
-		where += filterSQL
+		where += eventListFilterSQL(filter, 1)
 
 		limitArg := len(args) + 1
 		offsetArg := len(args) + 2
@@ -184,10 +197,10 @@ func buildEventListQuery(filterStatus, filter string, userID uuid.UUID, particip
 		args = append(args, filterStatus)
 		where += fmt.Sprintf(" AND e.status = $%d", len(args))
 	}
-	where += filterSQL
-
 	args = append(args, userID)
-	where += fmt.Sprintf(" AND (e.link_only = FALSE OR e.creator_id = $%d)", len(args))
+	userArg := len(args)
+	where += fmt.Sprintf(" AND (e.link_only = FALSE OR e.creator_id = $%d)", userArg)
+	where += eventListFilterSQL(filter, userArg)
 
 	limitArg := len(args) + 1
 	offsetArg := len(args) + 2
@@ -204,6 +217,16 @@ func buildEventListQuery(filterStatus, filter string, userID uuid.UUID, particip
 			LIMIT $` + fmt.Sprintf("%d", limitArg) + ` OFFSET $` + fmt.Sprintf("%d", offsetArg),
 		queryArgs: queryArgs,
 	}
+}
+
+func (r *EventRepo) CountNeedsFinalizeByUser(userID uuid.UUID) (int, error) {
+	var count int
+	err := r.db.QueryRow(
+		`SELECT COUNT(*) FROM events e
+		WHERE e.creator_id = $1 AND `+eventNeedsFinalizeCondition,
+		userID,
+	).Scan(&count)
+	return count, err
 }
 
 func (r *EventRepo) List(filterStatus, filter string, userID uuid.UUID, participating bool, page, limit int) ([]model.Event, int, error) {

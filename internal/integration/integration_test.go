@@ -355,6 +355,66 @@ func TestActiveCountExcludesUnfinalizedAmbiguous(t *testing.T) {
 	}
 }
 
+func TestMarkExpiredUsesEventDateForNormalEvents(t *testing.T) {
+	db := testDB(t)
+	resetDB(t, db)
+	creator := seedUser(t, db, "expiry-creator")
+	repo := repository.NewEventRepo(db)
+
+	var futureEvent, pastEvent, deadlineOnlyEvent uuid.UUID
+	if err := db.QueryRow(
+		`INSERT INTO events (creator_id, title, status, event_date, deadline)
+		VALUES ($1, 'future event', 'active', NOW() + interval '2 hours', NOW() - interval '1 hour') RETURNING id`,
+		creator,
+	).Scan(&futureEvent); err != nil {
+		t.Fatalf("insert future event: %v", err)
+	}
+	if err := db.QueryRow(
+		`INSERT INTO events (creator_id, title, status, event_date, deadline)
+		VALUES ($1, 'past event', 'active', NOW() - interval '1 hour', NOW() - interval '2 hours') RETURNING id`,
+		creator,
+	).Scan(&pastEvent); err != nil {
+		t.Fatalf("insert past event: %v", err)
+	}
+	if err := db.QueryRow(
+		`INSERT INTO events (creator_id, title, status, deadline)
+		VALUES ($1, 'deadline only', 'active', NOW() - interval '1 hour') RETURNING id`,
+		creator,
+	).Scan(&deadlineOnlyEvent); err != nil {
+		t.Fatalf("insert deadline-only event: %v", err)
+	}
+
+	if _, err := repo.MarkExpired(); err != nil {
+		t.Fatalf("MarkExpired: %v", err)
+	}
+
+	statusOf := func(id uuid.UUID) string {
+		t.Helper()
+		var status string
+		if err := db.QueryRow(`SELECT status FROM events WHERE id=$1`, id).Scan(&status); err != nil {
+			t.Fatalf("query status: %v", err)
+		}
+		return status
+	}
+	if got := statusOf(futureEvent); got != model.EventStatusActive {
+		t.Errorf("future event with past deadline status = %q, want active", got)
+	}
+	if got := statusOf(pastEvent); got != model.EventStatusCompleted {
+		t.Errorf("event with past event_date status = %q, want completed", got)
+	}
+	if got := statusOf(deadlineOnlyEvent); got != model.EventStatusCompleted {
+		t.Errorf("deadline-only past event status = %q, want completed", got)
+	}
+
+	count, err := repo.CountActiveByUser(creator)
+	if err != nil {
+		t.Fatalf("CountActiveByUser: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("active event count = %d, want 1", count)
+	}
+}
+
 func TestMarkExpiredSkipsUnfinalizedAmbiguous(t *testing.T) {
 	db := testDB(t)
 	resetDB(t, db)

@@ -23,7 +23,7 @@ type eventListCase struct {
 
 func allEventListCases() []eventListCase {
 	statuses := []string{"", "active", "cancelled"}
-	filters := []string{"", "active", "past"}
+	filters := []string{"", "active", "upcoming", "recruiting", "confirmed", "needs_finalize", "past"}
 	cases := make([]eventListCase, 0, 2*len(statuses)*len(filters))
 	for _, participating := range []bool{true, false} {
 		for _, status := range statuses {
@@ -217,7 +217,7 @@ func TestBuildEventListQuery_FilterStatusOnlyWithoutFilter(t *testing.T) {
 				t.Fatalf("countArgs=%v, want %v", q.countArgs, want)
 			}
 
-			if c.filter == "active" || c.filter == "past" {
+			if c.filter != "" {
 				if c.filterStatus != "" && argsContain(q.countArgs, c.filterStatus) {
 					t.Errorf("filter %q: status %q must be ignored, but found in countArgs %v", c.filter, c.filterStatus, q.countArgs)
 				}
@@ -233,28 +233,77 @@ func TestEventListFilterSQL(t *testing.T) {
 	aliasedFragments := []string{
 		"CASE WHEN e.schedule_mode = 'ambiguous' AND e.finalized_at IS NULL THEN NULL",
 		"WHEN e.schedule_mode = 'ambiguous' AND e.finalized_at IS NOT NULL THEN e.event_date",
-		"ELSE COALESCE(e.deadline, e.event_date) END",
+		"ELSE COALESCE(e.event_date, e.deadline) END",
 	}
 
-	t.Run("active", func(t *testing.T) {
-		got := eventListFilterSQL("active")
-		required := append([]string{
+	for _, filter := range []string{"active", "upcoming"} {
+		t.Run(filter, func(t *testing.T) {
+			got := eventListFilterSQL(filter, 1)
+			required := append([]string{
+				"e.status = 'active'",
+				"IS NULL OR",
+				"> NOW()",
+			}, aliasedFragments...)
+			for _, frag := range required {
+				if !strings.Contains(got, frag) {
+					t.Errorf("%s filter missing %q; got %q", filter, frag, got)
+				}
+			}
+			if strings.Contains(got, "<= NOW()") {
+				t.Errorf("%s filter must use '> NOW()', got %q", filter, got)
+			}
+		})
+	}
+
+	t.Run("recruiting", func(t *testing.T) {
+		got := eventListFilterSQL("recruiting", 1)
+		for _, frag := range []string{
 			"e.status = 'active'",
-			"IS NULL OR",
-			"> NOW()",
-		}, aliasedFragments...)
-		for _, frag := range required {
+			"e.schedule_mode = 'ambiguous'",
+			"e.finalized_at IS NULL",
+			"e.deadline IS NULL OR e.deadline > NOW()",
+			"e.event_date IS NULL OR e.event_date > NOW()",
+		} {
 			if !strings.Contains(got, frag) {
-				t.Errorf("active filter missing %q; got %q", frag, got)
+				t.Errorf("recruiting filter missing %q; got %q", frag, got)
 			}
 		}
-		if strings.Contains(got, "<= NOW()") {
-			t.Errorf("active filter must use '> NOW()', got %q", got)
+	})
+
+	t.Run("confirmed", func(t *testing.T) {
+		got := eventListFilterSQL("confirmed", 1)
+		for _, frag := range []string{
+			"e.status = 'active'",
+			"e.finalized_at IS NOT NULL",
+			"e.event_date IS NOT NULL AND e.event_date > NOW()",
+			"e.deadline IS NOT NULL AND e.deadline <= NOW()",
+		} {
+			if !strings.Contains(got, frag) {
+				t.Errorf("confirmed filter missing %q; got %q", frag, got)
+			}
+		}
+	})
+
+	t.Run("needs_finalize", func(t *testing.T) {
+		got := eventListFilterSQL("needs_finalize", 1)
+		for _, frag := range []string{
+			"e.status = 'active'",
+			"e.schedule_mode = 'ambiguous'",
+			"e.finalized_at IS NULL",
+			"e.deadline IS NOT NULL AND e.deadline <= NOW()",
+			"e.creator_id = $1",
+		} {
+			if !strings.Contains(got, frag) {
+				t.Errorf("needs_finalize filter missing %q; got %q", frag, got)
+			}
+		}
+		if got := eventListFilterSQL("needs_finalize", 0); got != "" {
+			t.Errorf("needs_finalize without creator arg = %q, want empty", got)
 		}
 	})
 
 	t.Run("past", func(t *testing.T) {
-		got := eventListFilterSQL("past")
+		got := eventListFilterSQL("past", 1)
 		required := append([]string{
 			"e.status IN ('completed', 'cancelled')",
 			"e.status = 'active'",
@@ -269,7 +318,7 @@ func TestEventListFilterSQL(t *testing.T) {
 	})
 
 	for _, f := range []string{"unknown", ""} {
-		if got := eventListFilterSQL(f); got != "" {
+		if got := eventListFilterSQL(f, 1); got != "" {
 			t.Errorf("eventListFilterSQL(%q) = %q, want empty", f, got)
 		}
 	}
@@ -283,7 +332,7 @@ func TestEventEffectiveExpiryConstant(t *testing.T) {
 	for _, frag := range []string{
 		"CASE WHEN schedule_mode = 'ambiguous' AND finalized_at IS NULL THEN NULL",
 		"WHEN schedule_mode = 'ambiguous' AND finalized_at IS NOT NULL THEN event_date",
-		"ELSE COALESCE(deadline, event_date) END",
+		"ELSE COALESCE(event_date, deadline) END",
 	} {
 		if !strings.Contains(eventEffectiveExpiry, frag) {
 			t.Errorf("unaliased expiry constant missing %q: %q", frag, eventEffectiveExpiry)
@@ -293,8 +342,8 @@ func TestEventEffectiveExpiryConstant(t *testing.T) {
 
 func TestEventListFilterAppliedToBothStatements(t *testing.T) {
 	userID := testUserID()
-	for _, filter := range []string{"active", "past"} {
-		want := eventListFilterSQL(filter)
+	for _, filter := range []string{"active", "upcoming", "recruiting", "confirmed", "needs_finalize", "past"} {
+		want := eventListFilterSQL(filter, 1)
 		for _, participating := range []bool{true, false} {
 			q := buildEventListQuery("", filter, userID, participating, 10, 0)
 			if !strings.Contains(q.countSQL, want) {
