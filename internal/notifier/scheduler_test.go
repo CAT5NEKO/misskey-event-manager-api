@@ -1,14 +1,44 @@
 package notifier
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"miSchedule/internal/config"
 	"miSchedule/internal/model"
 
 	"github.com/google/uuid"
 )
+
+func TestSendNotificationRejectsLocalTargetsInProduction(t *testing.T) {
+	var hits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	host := strings.TrimPrefix(server.URL, "http://")
+
+	prod := &NotificationScheduler{cfg: &config.Config{DevMode: false}}
+	if prod.sendNotification(host, "token", "body") {
+		t.Error("production notification to loopback host succeeded")
+	}
+	if hits := atomic.LoadInt32(&hits); hits != 0 {
+		t.Errorf("production loopback notification hits = %d, want 0", hits)
+	}
+
+	dev := &NotificationScheduler{cfg: &config.Config{DevMode: true}}
+	if !dev.sendNotification(host, "token", "body") {
+		t.Error("development notification to loopback host failed")
+	}
+	if hits := atomic.LoadInt32(&hits); hits != 1 {
+		t.Errorf("development loopback notification hits = %d, want 1", hits)
+	}
+}
 
 func TestBuildNotificationBodyTiming(t *testing.T) {
 	id := uuid.MustParse("10000000-0000-4000-8000-000000000000")

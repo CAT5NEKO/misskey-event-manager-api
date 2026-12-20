@@ -369,6 +369,47 @@ func TestInstanceValidationDuplicatesProtectionAndInjection(t *testing.T) {
 	}
 }
 
+func TestProductionRejectsLocalAndPrivateHosts(t *testing.T) {
+	db := testDB(t)
+	resetInstanceState(t, db)
+	adminID := seedUser(t, db, "prod-guard-admin")
+	env := newInstanceTestEnv(t, db, []string{"localhost:3000", "127.0.0.1:3000", "private.example"}, false)
+
+	for _, host := range []string{
+		"localhost:3000", "http://localhost/", "127.0.0.1:3000",
+		"10.0.0.1:3000", "192.168.1.1", "169.254.169.254", "0.0.0.0",
+	} {
+		if env.authService.IsHostAllowed(host) {
+			t.Errorf("production allowed local/private host %q", host)
+		}
+		if _, err := env.authService.Login(host); err == nil {
+			t.Errorf("production login with local/private host %q succeeded", host)
+		}
+	}
+	if !env.authService.IsHostAllowed("private.example") {
+		t.Error("production rejected public host")
+	}
+	if _, err := env.authService.Login("private.example"); err != nil {
+		t.Errorf("production public login failed: %v", err)
+	}
+	if _, err := env.adminService.AddInstance("localhost:3000", "", adminID, "127.0.0.1", "ua"); err == nil {
+		t.Error("production allowlist accepted localhost")
+	} else {
+		var ve *service.ValidationError
+		if !errors.As(err, &ve) {
+			t.Errorf("production allowlist localhost error = %v, want ValidationError", err)
+		}
+	}
+
+	devEnv := newInstanceTestEnv(t, db, []string{"localhost:3000"}, true)
+	if !devEnv.authService.IsHostAllowed("localhost:3000") {
+		t.Error("development rejected localhost")
+	}
+	if _, err := devEnv.authService.Login("localhost:3000"); err != nil {
+		t.Errorf("development localhost login failed: %v", err)
+	}
+}
+
 func TestInstanceBlocklistProtectsAdminInstances(t *testing.T) {
 	db := testDB(t)
 	resetInstanceState(t, db)
