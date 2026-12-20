@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"miSchedule/internal/config"
+	"miSchedule/internal/hostutil"
 	"miSchedule/internal/model"
+	"miSchedule/internal/netguard"
 	"miSchedule/internal/repository"
 
 	"github.com/google/uuid"
@@ -479,6 +481,10 @@ func (ns *NotificationScheduler) sendNotification(host, token, body string) bool
 	payloadBytes, _ := json.Marshal(payload)
 
 	resolvedHost := ns.cfg.ResolveHost(host)
+	if !ns.cfg.IsDev() && hostutil.IsLocalOrPrivateHost(resolvedHost) {
+		log.Printf("notification target rejected: local or private host")
+		return false
+	}
 	scheme := "https://"
 	if strings.Contains(resolvedHost, "localhost") || strings.Contains(resolvedHost, "docker.internal") || strings.Contains(resolvedHost, "127.0.0.1") {
 		scheme = "http://"
@@ -501,6 +507,9 @@ func (ns *NotificationScheduler) sendNotification(host, token, body string) bool
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", token))
 
 	client := &http.Client{Timeout: 10 * time.Second}
+	if !ns.cfg.IsDev() {
+		client.Transport = netguard.PrivateBlockedTransport(10 * time.Second)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		log.Printf("notification send error: %v", err)

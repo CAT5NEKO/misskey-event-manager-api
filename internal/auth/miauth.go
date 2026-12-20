@@ -5,16 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"sync"
-	"syscall"
 	"time"
 
 	"miSchedule/internal/config"
 	"miSchedule/internal/hostutil"
 	"miSchedule/internal/model"
+	"miSchedule/internal/netguard"
 
 	"github.com/google/uuid"
 )
@@ -81,6 +80,9 @@ func (m *MiAuthClient) CreateSession(host string) (*model.MiAuthSession, error) 
 	if err != nil {
 		return nil, err
 	}
+	if !m.cfg.IsDev() && hostutil.IsLocalOrPrivateHost(hostClean) {
+		return nil, fmt.Errorf("ローカルまたはプライベートなインスタンスには接続できません")
+	}
 
 	scheme := "https"
 	if m.cfg.IsDev() {
@@ -142,25 +144,8 @@ func (m *MiAuthClient) GetToken(session *model.MiAuthSession) (*model.MiAuthChec
 		},
 	}
 
-	if m.cfg.BlockPrivateInstances {
-		dialer := &net.Dialer{
-			Timeout: 10 * time.Second,
-			Control: func(network, address string, c syscall.RawConn) error {
-				host, _, err := net.SplitHostPort(address)
-				if err != nil {
-					return err
-				}
-				ip := net.ParseIP(host)
-				if ip == nil {
-					return fmt.Errorf("接続先を解析できません")
-				}
-				if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
-					return fmt.Errorf("プライベートアドレスへの接続は許可されていません")
-				}
-				return nil
-			},
-		}
-		client.Transport = &http.Transport{DialContext: dialer.DialContext}
+	if !m.cfg.IsDev() {
+		client.Transport = netguard.PrivateBlockedTransport(10 * time.Second)
 	}
 
 	resp, err := client.Do(req)

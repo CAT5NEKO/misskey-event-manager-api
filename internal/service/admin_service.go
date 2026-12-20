@@ -184,6 +184,9 @@ func (s *AdminService) AddInstance(host, description string, adminID uuid.UUID, 
 	if err != nil {
 		return nil, &ValidationError{Message: "インスタンスのホスト形式が不正です"}
 	}
+	if !s.cfg.IsDev() && hostutil.IsLocalOrPrivateHost(normalizedHost) {
+		return nil, &ValidationError{Message: "ローカルまたはプライベートなインスタンスは登録できません"}
+	}
 	desc, err := validateInstanceDescription(description)
 	if err != nil {
 		return nil, err
@@ -469,6 +472,9 @@ func (s *AdminService) SeedInstances() {
 		for _, rawHost := range s.cfg.AllowedInstances {
 			host, err := hostutil.ValidateAndNormalize(rawHost)
 			if err != nil {
+				continue
+			}
+			if !s.cfg.IsDev() && hostutil.IsLocalOrPrivateHost(host) {
 				continue
 			}
 			existing, _ := s.instanceRepo.FindByHost(host)

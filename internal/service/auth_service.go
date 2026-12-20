@@ -74,6 +74,9 @@ func (s *AuthService) IsHostAllowed(host string) bool {
 	if normalizedHost == "" {
 		return false
 	}
+	if !s.cfg.IsDev() && hostutil.IsLocalOrPrivateHost(normalizedHost) {
+		return false
+	}
 	mode, err := readInstanceMode(s.settingRepo)
 	if err != nil {
 		return false
