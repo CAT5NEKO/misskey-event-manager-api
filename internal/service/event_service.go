@@ -593,10 +593,11 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 		return nil, err
 	}
 	if deadlineChanged {
-		if err := s.eventRepo.ResetNotifiedAt(eventID); err != nil {
+		if err := s.eventRepo.ResetDeadlineNotificationState(eventID); err != nil {
 			return nil, err
 		}
 		event.NotifiedAt = nil
+		event.DecisionNotifiedAt = nil
 	} else if timingChanged {
 		event.NotifiedAt = remapNotified(origTiming, origNotified, event.NotificationTiming)
 		if err := s.eventRepo.SetNotifiedAt(eventID, event.NotifiedAt); err != nil {
