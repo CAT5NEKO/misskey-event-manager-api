@@ -15,7 +15,6 @@ services:
       LOG_LEVEL: info
       DEV_MODE: ${DEV_MODE:-false}
       TRUST_PROXY: ${TRUST_PROXY:-false}
-      BLOCK_PRIVATE_INSTANCES: ${BLOCK_PRIVATE_INSTANCES:-false}
       TZ: Asia/Tokyo
     depends_on:
       postgres:

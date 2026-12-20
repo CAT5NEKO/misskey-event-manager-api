@@ -36,8 +36,8 @@ docker compose -f docker-compose.dev.yml up -d
 - `JWT_SECRET` / `JWT_REFRESH_SECRET` は 32 バイト以上のランダム値を使用してください（例: `openssl rand -base64 48`）。これらをローテーションすると既存の全セッションが無効になり、ユーザーは再ログインが必要になります。
 - `ENCRYPTION_KEY` は正確に 32 バイトである必要があります。変更すると保存済みの Misskey トークンを復号できなくなり、全ユーザーが再ログイン（再暗号化）する必要があります。
 - Cloudflare Tunnel などのリバースプロキシ配下で稼働する場合は `TRUST_PROXY=true` を設定してください。この場合、オリジンサーバーを直接公開しないでください。
-- `BLOCK_PRIVATE_INSTANCES` はデフォルト `false` です。許可リストのインスタンスがすべて公開インスタンスである場合のみ `true` にしてください。有効化すると LAN や `host.docker.internal` への接続もブロックされます。
-- `DEV_MODE` は開発専用です。`true` にすると HTTP での MiAuth と localhost オリジンの CORS が許可されるため、本番環境では必ず `false` にしてください。
+- 本番（`DEV_MODE=false`）では localhost・ループバック・プライベートIP・リンクローカル等への接続を常に拒否します。MiAuth、通知送信、許可リスト登録のすべてが対象です。
+- `DEV_MODE` は開発専用です。`true` にすると HTTP での MiAuth と localhost 接続、localhost オリジンの CORS が許可されるため、本番環境では必ず `false` にしてください。
 
 ## フロントエンド配信（OGP付き）
 
