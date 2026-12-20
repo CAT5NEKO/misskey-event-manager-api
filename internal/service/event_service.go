@@ -402,6 +402,10 @@ func (s *EventService) List(filterStatus, filter string, userID uuid.UUID, parti
 	if err != nil {
 		return nil, err
 	}
+	pendingFinalize, err := s.eventRepo.CountNeedsFinalizeByUser(userID)
+	if err != nil {
+		return nil, err
+	}
 
 	for i := range events {
 		creator, _ := s.userRepo.FindByID(events[i].CreatorID)
@@ -428,11 +432,12 @@ func (s *EventService) List(filterStatus, filter string, userID uuid.UUID, parti
 	}
 
 	return &model.PaginatedEvents{
-		Events:     events,
-		TotalCount: total,
-		Page:       page,
-		Limit:      limit,
-		EventLimit: s.getLimitInfo(userID),
+		Events:               events,
+		TotalCount:           total,
+		Page:                 page,
+		Limit:                limit,
+		EventLimit:           s.getLimitInfo(userID),
+		PendingFinalizeCount: pendingFinalize,
 	}, nil
 }
 
