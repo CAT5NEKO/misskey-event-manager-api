@@ -14,6 +14,42 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestClaimAndSend(t *testing.T) {
+	sent := 0
+	attempted, succeeded, err := claimAndSend(
+		func() (bool, error) { return true, nil },
+		func() bool { sent++; return true },
+	)
+	if err != nil || attempted != 1 || succeeded != 1 || sent != 1 {
+		t.Fatalf("claim true send true = %d,%d,%v sent=%d", attempted, succeeded, err, sent)
+	}
+
+	attempted, succeeded, err = claimAndSend(
+		func() (bool, error) { return false, nil },
+		func() bool { sent++; return true },
+	)
+	if err != nil || attempted != 0 || succeeded != 0 || sent != 1 {
+		t.Fatalf("claim false = %d,%d,%v sent=%d", attempted, succeeded, err, sent)
+	}
+
+	attempted, succeeded, err = claimAndSend(
+		func() (bool, error) { return true, nil },
+		func() bool { sent++; return false },
+	)
+	if err != nil || attempted != 1 || succeeded != 0 || sent != 2 {
+		t.Fatalf("claim true send false = %d,%d,%v sent=%d", attempted, succeeded, err, sent)
+	}
+
+	claimErr := &testError{}
+	attempted, succeeded, err = claimAndSend(
+		func() (bool, error) { return false, claimErr },
+		func() bool { sent++; return true },
+	)
+	if err != claimErr || attempted != 1 || succeeded != 0 || sent != 2 {
+		t.Fatalf("claim error = %d,%d,%v sent=%d", attempted, succeeded, err, sent)
+	}
+}
+
 func TestSendNotificationRejectsLocalTargetsInProduction(t *testing.T) {
 	var hits int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
