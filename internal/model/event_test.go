@@ -37,7 +37,7 @@ func TestUpdateEventInputPresence(t *testing.T) {
 func TestCreateEventInputPresence(t *testing.T) {
 	allFields := []string{
 		"title", "description", "location", "notes",
-		"event_date", "deadline", "notification_timing", "link_only", "login_required",
+		"contact_url", "event_date", "deadline", "notification_timing", "link_only", "login_required",
 		"schedule_mode", "candidate_dates", "marks",
 	}
 
@@ -60,13 +60,13 @@ func TestCreateEventInputPresence(t *testing.T) {
 	})
 
 	t.Run("explicit null is present with nil value", func(t *testing.T) {
-		payload := `{"description":null,"location":null,"notes":null,"event_date":null,"deadline":null,"notification_timing":null,"link_only":null,"login_required":null,"schedule_mode":null,"candidate_dates":null,"marks":null}`
+		payload := `{"description":null,"location":null,"notes":null,"contact_url":null,"event_date":null,"deadline":null,"notification_timing":null,"link_only":null,"login_required":null,"schedule_mode":null,"candidate_dates":null,"marks":null}`
 		var in CreateEventInput
 		if err := json.Unmarshal([]byte(payload), &in); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
 		for _, f := range []string{
-			"description", "location", "notes", "event_date",
+			"description", "location", "notes", "contact_url", "event_date",
 			"deadline", "notification_timing", "link_only", "login_required",
 			"schedule_mode", "candidate_dates", "marks",
 		} {
@@ -82,6 +82,9 @@ func TestCreateEventInputPresence(t *testing.T) {
 		}
 		if in.Notes != nil {
 			t.Errorf("notes = %v, want nil", in.Notes)
+		}
+		if in.ContactURL != nil {
+			t.Errorf("contact_url = %v, want nil", in.ContactURL)
 		}
 		if in.EventDate != nil {
 			t.Errorf("event_date = %v, want nil", in.EventDate)
@@ -120,7 +123,7 @@ func TestCreateEventInputPresence(t *testing.T) {
 func TestUpdateEventInputPresenceExtended(t *testing.T) {
 	allFields := []string{
 		"title", "description", "location", "notes",
-		"event_date", "deadline", "notification_timing", "status", "link_only", "login_required",
+		"contact_url", "event_date", "deadline", "notification_timing", "status", "link_only", "login_required",
 		"candidate_dates", "marks",
 	}
 
@@ -143,7 +146,7 @@ func TestUpdateEventInputPresenceExtended(t *testing.T) {
 	})
 
 	t.Run("explicit null is present with nil value", func(t *testing.T) {
-		payload := `{"title":null,"description":null,"location":null,"notes":null,"event_date":null,"deadline":null,"notification_timing":null,"status":null,"link_only":null,"login_required":null,"candidate_dates":null,"marks":null}`
+		payload := `{"title":null,"description":null,"location":null,"notes":null,"contact_url":null,"event_date":null,"deadline":null,"notification_timing":null,"status":null,"link_only":null,"login_required":null,"candidate_dates":null,"marks":null}`
 		var in UpdateEventInput
 		if err := json.Unmarshal([]byte(payload), &in); err != nil {
 			t.Fatalf("unmarshal: %v", err)
@@ -164,6 +167,9 @@ func TestUpdateEventInputPresenceExtended(t *testing.T) {
 		}
 		if in.Notes != nil {
 			t.Errorf("notes = %v, want nil", in.Notes)
+		}
+		if in.ContactURL != nil {
+			t.Errorf("contact_url = %v, want nil", in.ContactURL)
 		}
 		if in.EventDate != nil {
 			t.Errorf("event_date = %v, want nil", in.EventDate)
@@ -210,7 +216,7 @@ func TestUpdateEventInputPresenceExtended(t *testing.T) {
 
 func TestCreateEventInputDecodesValues(t *testing.T) {
 	payload := `{
-		"title":"t","description":"d","location":"loc","notes":"n",
+		"title":"t","description":"d","location":"loc","notes":"n","contact_url":"https://discord.gg/example",
 		"event_date":"2026-12-01T10:00:00Z","deadline":"2026-11-30T10:00:00Z",
 		"notification_timing":[60,1440],"link_only":true,"login_required":true,
 		"schedule_mode":"ambiguous",
@@ -232,6 +238,9 @@ func TestCreateEventInputDecodesValues(t *testing.T) {
 	}
 	if in.Notes == nil || *in.Notes != "n" {
 		t.Errorf("notes = %v", in.Notes)
+	}
+	if in.ContactURL == nil || *in.ContactURL != "https://discord.gg/example" {
+		t.Errorf("contact_url = %v", in.ContactURL)
 	}
 	wantEvent := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	if in.EventDate == nil || !in.EventDate.Equal(wantEvent) {
@@ -268,7 +277,7 @@ func TestCreateEventInputDecodesValues(t *testing.T) {
 
 func TestUpdateEventInputDecodesValues(t *testing.T) {
 	payload := `{
-		"title":"t2","description":"d2","location":"loc2","notes":"n2",
+		"title":"t2","description":"d2","location":"loc2","notes":"n2","contact_url":"https://example.com/chat",
 		"event_date":"2026-12-02T10:00:00Z","deadline":"2026-12-01T10:00:00Z",
 		"notification_timing":[30],"status":"completed","link_only":false,"login_required":true,
 		"candidate_dates":["2026-12-20","2027-01-10"],"marks":["o",""]
@@ -279,6 +288,9 @@ func TestUpdateEventInputDecodesValues(t *testing.T) {
 	}
 	if in.Title == nil || *in.Title != "t2" {
 		t.Errorf("title = %v", in.Title)
+	}
+	if in.ContactURL == nil || *in.ContactURL != "https://example.com/chat" {
+		t.Errorf("contact_url = %v", in.ContactURL)
 	}
 	if in.Status == nil || *in.Status != "completed" {
 		t.Errorf("status = %v", in.Status)
