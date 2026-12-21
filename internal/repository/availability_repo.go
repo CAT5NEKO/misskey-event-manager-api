@@ -3,55 +3,79 @@ package repository
 import (
 	"database/sql"
 	"errors"
+	"time"
 
 	"miSchedule/internal/model"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 )
 
 var ErrMarksLengthMismatch = errors.New("marks length does not match candidate dates")
 
 type AvailabilityRepo struct {
-	db *sql.DB
+	db *sqlx.DB
+}
+
+type availabilityRow struct {
+	ID        uuid.UUID      `db:"id"`
+	EventID   uuid.UUID      `db:"event_id"`
+	UserID    uuid.UUID      `db:"user_id"`
+	Marks     pq.StringArray `db:"marks"`
+	CreatedAt time.Time      `db:"created_at"`
+	UpdatedAt time.Time      `db:"updated_at"`
+}
+
+func (r availabilityRow) toModel() model.Availability {
+	return model.Availability{
+		ID:        r.ID,
+		EventID:   r.EventID,
+		UserID:    r.UserID,
+		Marks:     r.Marks,
+		CreatedAt: r.CreatedAt,
+		UpdatedAt: r.UpdatedAt,
+	}
 }
 
 func NewAvailabilityRepo(db *sql.DB) *AvailabilityRepo {
-	return &AvailabilityRepo{db: db}
+	return &AvailabilityRepo{db: newSQLX(db)}
 }
 
 func (r *AvailabilityRepo) Upsert(eventID, userID uuid.UUID, marks []string) error {
-	_, err := r.db.Exec(
+	_, err := namedExec(r.db,
 		`INSERT INTO event_availability (event_id, user_id, marks)
-		VALUES ($1, $2, $3)
+		VALUES (:event_id, :user_id, :marks)
 		ON CONFLICT (event_id, user_id) DO UPDATE SET marks = EXCLUDED.marks, updated_at = NOW()`,
-		eventID, userID, pq.Array(marks),
+		map[string]interface{}{"event_id": eventID, "user_id": userID, "marks": pq.Array(marks)},
 	)
 	return err
 }
 
 func (r *AvailabilityRepo) UpsertWithCandidateCount(eventID, userID uuid.UUID, marks []string) error {
-	tx, err := r.db.Begin()
+	tx, err := r.db.Beginx()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
 	var count int
-	if err := tx.QueryRow(
-		`SELECT cardinality(candidate_dates) FROM events WHERE id = $1 FOR SHARE`, eventID,
-	).Scan(&count); err != nil {
+	if err := namedQueryRow(tx,
+		`SELECT cardinality(candidate_dates) FROM events WHERE id = :id FOR SHARE`,
+		map[string]interface{}{"id": eventID},
+		&count,
+	); err != nil {
 		return err
 	}
 	if count != len(marks) {
 		return ErrMarksLengthMismatch
 	}
 
-	if _, err := tx.Exec(
+	if _, err := namedExec(tx,
 		`INSERT INTO event_availability (event_id, user_id, marks)
-		VALUES ($1, $2, $3)
+		VALUES (:event_id, :user_id, :marks)
 		ON CONFLICT (event_id, user_id) DO UPDATE SET marks = EXCLUDED.marks, updated_at = NOW()`,
-		eventID, userID, pq.Array(marks),
+		map[string]interface{}{"event_id": eventID, "user_id": userID, "marks": pq.Array(marks)},
 	); err != nil {
 		return err
 	}
@@ -60,35 +84,36 @@ func (r *AvailabilityRepo) UpsertWithCandidateCount(eventID, userID uuid.UUID, m
 }
 
 func (r *AvailabilityRepo) FindByEventAndUser(eventID, userID uuid.UUID) (*model.Availability, error) {
-	a := &model.Availability{}
-	err := r.db.QueryRow(
+	var row availabilityRow
+	err := namedGet(r.db, &row,
 		`SELECT id, event_id, user_id, marks, created_at, updated_at
-		FROM event_availability WHERE event_id = $1 AND user_id = $2`,
-		eventID, userID,
-	).Scan(&a.ID, &a.EventID, &a.UserID, &a.Marks, &a.CreatedAt, &a.UpdatedAt)
+		FROM event_availability WHERE event_id = :event_id AND user_id = :user_id`,
+		map[string]interface{}{"event_id": eventID, "user_id": userID},
+	)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return a, nil
+	a := row.toModel()
+	return &a, nil
 }
 
 func (r *AvailabilityRepo) DeleteByEventAndUser(eventID, userID uuid.UUID) error {
-	_, err := r.db.Exec(
-		`DELETE FROM event_availability WHERE event_id = $1 AND user_id = $2`,
-		eventID, userID,
+	_, err := namedExec(r.db,
+		`DELETE FROM event_availability WHERE event_id = :event_id AND user_id = :user_id`,
+		map[string]interface{}{"event_id": eventID, "user_id": userID},
 	)
 	return err
 }
 
 func (r *AvailabilityRepo) ListByEvent(eventID uuid.UUID) ([]model.Availability, error) {
-	rows, err := r.db.Query(
+	rows, err := namedQueryx(r.db,
 		`SELECT id, event_id, user_id, marks, created_at, updated_at
-		FROM event_availability WHERE event_id = $1
+		FROM event_availability WHERE event_id = :event_id
 		ORDER BY created_at ASC`,
-		eventID,
+		map[string]interface{}{"event_id": eventID},
 	)
 	if err != nil {
 		return nil, err
@@ -97,11 +122,11 @@ func (r *AvailabilityRepo) ListByEvent(eventID uuid.UUID) ([]model.Availability,
 
 	list := make([]model.Availability, 0)
 	for rows.Next() {
-		var a model.Availability
-		if err := rows.Scan(&a.ID, &a.EventID, &a.UserID, &a.Marks, &a.CreatedAt, &a.UpdatedAt); err != nil {
+		var row availabilityRow
+		if err := rows.StructScan(&row); err != nil {
 			return nil, err
 		}
-		list = append(list, a)
+		list = append(list, row.toModel())
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
