@@ -882,19 +882,3 @@ func (r *EventRepo) ClaimEventDayNotification(eventID, userID uuid.UUID, dateKey
 	}
 	return affected == 1, nil
 }
-
-func scanParticipants(rows *sql.Rows) ([]model.Participant, error) {
-	participants := make([]model.Participant, 0)
-	for rows.Next() {
-		var p model.Participant
-		if err := rows.Scan(&p.ID, &p.EventID, &p.UserID, &p.Status, &p.Comment,
-			&p.CreatedAt, &p.UpdatedAt); err != nil {
-			return nil, err
-		}
-		participants = append(participants, p)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return participants, nil
-}
