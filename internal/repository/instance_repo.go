@@ -3,22 +3,74 @@ package repository
 import (
 	"database/sql"
 	"errors"
+	"time"
 
 	"miSchedule/internal/hostutil"
 	"miSchedule/internal/model"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 )
 
 var ErrInstanceAlreadyExists = errors.New("instance already exists")
 
 type InstanceRepo struct {
-	db *sql.DB
+	db *sqlx.DB
+}
+
+type instanceAllowRow struct {
+	ID              uuid.UUID `db:"id"`
+	Host            string    `db:"host"`
+	Description     *string   `db:"description"`
+	Enabled         bool      `db:"enabled"`
+	Protected       bool      `db:"protected"`
+	AlsoInOtherList bool      `db:"also_in_other_list"`
+	CreatedBy       uuid.UUID `db:"created_by"`
+	CreatedAt       time.Time `db:"created_at"`
+	UpdatedAt       time.Time `db:"updated_at"`
+}
+
+func (r instanceAllowRow) toModel() model.InstanceAllow {
+	return model.InstanceAllow{
+		ID:              r.ID,
+		Host:            r.Host,
+		Description:     r.Description,
+		Enabled:         r.Enabled,
+		Protected:       r.Protected,
+		AlsoInOtherList: r.AlsoInOtherList,
+		CreatedBy:       r.CreatedBy,
+		CreatedAt:       r.CreatedAt,
+		UpdatedAt:       r.UpdatedAt,
+	}
+}
+
+type instanceBlockRow struct {
+	ID              uuid.UUID `db:"id"`
+	Host            string    `db:"host"`
+	Description     *string   `db:"description"`
+	Enabled         bool      `db:"enabled"`
+	AlsoInOtherList bool      `db:"also_in_other_list"`
+	CreatedBy       uuid.UUID `db:"created_by"`
+	CreatedAt       time.Time `db:"created_at"`
+	UpdatedAt       time.Time `db:"updated_at"`
+}
+
+func (r instanceBlockRow) toModel() model.InstanceBlock {
+	return model.InstanceBlock{
+		ID:              r.ID,
+		Host:            r.Host,
+		Description:     r.Description,
+		Enabled:         r.Enabled,
+		AlsoInOtherList: r.AlsoInOtherList,
+		CreatedBy:       r.CreatedBy,
+		CreatedAt:       r.CreatedAt,
+		UpdatedAt:       r.UpdatedAt,
+	}
 }
 
 func NewInstanceRepo(db *sql.DB) *InstanceRepo {
-	return &InstanceRepo{db: db}
+	return &InstanceRepo{db: newSQLX(db)}
 }
 
 func NormalizeHost(host string) string {
@@ -39,22 +91,29 @@ func (r *InstanceRepo) Create(id *model.InstanceAllow) error {
 		createdBy = id.CreatedBy
 	}
 	id.Host = NormalizeHost(id.Host)
-	err := r.db.QueryRow(
+	err := namedQueryRow(r.db,
 		`INSERT INTO instance_allowlist (host, description, enabled, protected, created_by)
-		VALUES ($1, $2, $3, $4, $5)
+		VALUES (:host, :description, :enabled, :protected, :created_by)
 		RETURNING id, created_at, updated_at`,
-		id.Host, id.Description, id.Enabled, id.Protected, createdBy,
-	).Scan(&id.ID, &id.CreatedAt, &id.UpdatedAt)
+		map[string]interface{}{
+			"host":        id.Host,
+			"description": id.Description,
+			"enabled":     id.Enabled,
+			"protected":   id.Protected,
+			"created_by":  createdBy,
+		},
+		&id.ID, &id.CreatedAt, &id.UpdatedAt,
+	)
 	return mapInstanceCreateError(err)
 }
 
 func (r *InstanceRepo) List(page, limit int) ([]model.InstanceAllow, int, error) {
 	var total int
-	if err := r.db.QueryRow(`SELECT COUNT(*) FROM instance_allowlist`).Scan(&total); err != nil {
+	if err := namedQueryRow(r.db, `SELECT COUNT(*) FROM instance_allowlist`, map[string]interface{}{}, &total); err != nil {
 		return nil, 0, err
 	}
 	offset := (page - 1) * limit
-	rows, err := r.db.Query(
+	rows, err := namedQueryx(r.db,
 		`SELECT a.id, a.host, a.description, a.enabled, a.protected,
 		 EXISTS (
 			SELECT 1 FROM instance_blocklist b WHERE LOWER(b.host) = LOWER(a.host)
@@ -62,8 +121,8 @@ func (r *InstanceRepo) List(page, limit int) ([]model.InstanceAllow, int, error)
 		 a.created_by, a.created_at, a.updated_at
 		FROM instance_allowlist a
 		ORDER BY a.created_at DESC, a.id DESC
-		LIMIT $1 OFFSET $2`,
-		limit, offset,
+		LIMIT :limit OFFSET :offset`,
+		map[string]interface{}{"limit": limit, "offset": offset},
 	)
 	if err != nil {
 		return nil, 0, err
@@ -72,12 +131,11 @@ func (r *InstanceRepo) List(page, limit int) ([]model.InstanceAllow, int, error)
 
 	instances := make([]model.InstanceAllow, 0)
 	for rows.Next() {
-		var i model.InstanceAllow
-		if err := rows.Scan(&i.ID, &i.Host, &i.Description, &i.Enabled,
-			&i.Protected, &i.AlsoInOtherList, &i.CreatedBy, &i.CreatedAt, &i.UpdatedAt); err != nil {
+		var row instanceAllowRow
+		if err := rows.StructScan(&row); err != nil {
 			return nil, 0, err
 		}
-		instances = append(instances, i)
+		instances = append(instances, row.toModel())
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
@@ -86,50 +144,60 @@ func (r *InstanceRepo) List(page, limit int) ([]model.InstanceAllow, int, error)
 }
 
 func (r *InstanceRepo) FindByID(id uuid.UUID) (*model.InstanceAllow, error) {
-	i := &model.InstanceAllow{}
-	err := r.db.QueryRow(
+	var row instanceAllowRow
+	err := namedGet(r.db, &row,
 		`SELECT id, host, description, enabled, protected, created_by, created_at, updated_at
-		FROM instance_allowlist WHERE id = $1`, id,
-	).Scan(&i.ID, &i.Host, &i.Description, &i.Enabled,
-		&i.Protected, &i.CreatedBy, &i.CreatedAt, &i.UpdatedAt)
+		FROM instance_allowlist WHERE id = :id`,
+		map[string]interface{}{"id": id},
+	)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
-	return i, err
+	if err != nil {
+		return nil, err
+	}
+	instance := row.toModel()
+	return &instance, nil
 }
 
 func (r *InstanceRepo) FindByHost(host string) (*model.InstanceAllow, error) {
-	i := &model.InstanceAllow{}
-	err := r.db.QueryRow(
+	var row instanceAllowRow
+	err := namedGet(r.db, &row,
 		`SELECT id, host, description, enabled, protected, created_by, created_at, updated_at
-		FROM instance_allowlist WHERE LOWER(host) = $1`, NormalizeHost(host),
-	).Scan(&i.ID, &i.Host, &i.Description, &i.Enabled,
-		&i.Protected, &i.CreatedBy, &i.CreatedAt, &i.UpdatedAt)
+		FROM instance_allowlist WHERE LOWER(host) = :host`,
+		map[string]interface{}{"host": NormalizeHost(host)},
+	)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
-	return i, err
+	if err != nil {
+		return nil, err
+	}
+	instance := row.toModel()
+	return &instance, nil
 }
 
 func (r *InstanceRepo) Update(i *model.InstanceAllow) error {
-	_, err := r.db.Exec(
-		`UPDATE instance_allowlist SET description=$1, enabled=$2, updated_at=NOW()
-		WHERE id=$3`,
-		i.Description, i.Enabled, i.ID,
+	_, err := namedExec(r.db,
+		`UPDATE instance_allowlist SET description=:description, enabled=:enabled, updated_at=NOW()
+		WHERE id=:id`,
+		map[string]interface{}{"description": i.Description, "enabled": i.Enabled, "id": i.ID},
 	)
 	return err
 }
 
 func (r *InstanceRepo) Delete(id uuid.UUID) error {
-	_, err := r.db.Exec(`DELETE FROM instance_allowlist WHERE id = $1`, id)
+	_, err := namedExec(r.db, `DELETE FROM instance_allowlist WHERE id = :id`, map[string]interface{}{"id": id})
 	return err
 }
 
 func (r *InstanceRepo) IsHostAllowed(host string) (bool, error) {
 	var count int
-	err := r.db.QueryRow(
-		`SELECT COUNT(*) FROM instance_allowlist WHERE LOWER(host) = $1 AND enabled = true`, NormalizeHost(host),
-	).Scan(&count)
+	err := namedQueryRow(r.db,
+		`SELECT COUNT(*) FROM instance_allowlist WHERE LOWER(host) = :host AND enabled = true`,
+		map[string]interface{}{"host": NormalizeHost(host)},
+		&count,
+	)
 	return count > 0, err
 }
 
@@ -139,22 +207,28 @@ func (r *InstanceRepo) CreateBlock(id *model.InstanceBlock) error {
 		createdBy = id.CreatedBy
 	}
 	id.Host = NormalizeHost(id.Host)
-	err := r.db.QueryRow(
+	err := namedQueryRow(r.db,
 		`INSERT INTO instance_blocklist (host, description, enabled, created_by)
-		VALUES ($1, $2, $3, $4)
+		VALUES (:host, :description, :enabled, :created_by)
 		RETURNING id, created_at, updated_at`,
-		id.Host, id.Description, id.Enabled, createdBy,
-	).Scan(&id.ID, &id.CreatedAt, &id.UpdatedAt)
+		map[string]interface{}{
+			"host":        id.Host,
+			"description": id.Description,
+			"enabled":     id.Enabled,
+			"created_by":  createdBy,
+		},
+		&id.ID, &id.CreatedAt, &id.UpdatedAt,
+	)
 	return mapInstanceCreateError(err)
 }
 
 func (r *InstanceRepo) ListBlocks(page, limit int) ([]model.InstanceBlock, int, error) {
 	var total int
-	if err := r.db.QueryRow(`SELECT COUNT(*) FROM instance_blocklist`).Scan(&total); err != nil {
+	if err := namedQueryRow(r.db, `SELECT COUNT(*) FROM instance_blocklist`, map[string]interface{}{}, &total); err != nil {
 		return nil, 0, err
 	}
 	offset := (page - 1) * limit
-	rows, err := r.db.Query(
+	rows, err := namedQueryx(r.db,
 		`SELECT b.id, b.host, b.description, b.enabled,
 		 EXISTS (
 			SELECT 1 FROM instance_allowlist a WHERE LOWER(a.host) = LOWER(b.host)
@@ -162,8 +236,8 @@ func (r *InstanceRepo) ListBlocks(page, limit int) ([]model.InstanceBlock, int, 
 		 b.created_by, b.created_at, b.updated_at
 		FROM instance_blocklist b
 		ORDER BY b.created_at DESC, b.id DESC
-		LIMIT $1 OFFSET $2`,
-		limit, offset,
+		LIMIT :limit OFFSET :offset`,
+		map[string]interface{}{"limit": limit, "offset": offset},
 	)
 	if err != nil {
 		return nil, 0, err
@@ -172,12 +246,11 @@ func (r *InstanceRepo) ListBlocks(page, limit int) ([]model.InstanceBlock, int, 
 
 	instances := make([]model.InstanceBlock, 0)
 	for rows.Next() {
-		var i model.InstanceBlock
-		if err := rows.Scan(&i.ID, &i.Host, &i.Description, &i.Enabled,
-			&i.AlsoInOtherList, &i.CreatedBy, &i.CreatedAt, &i.UpdatedAt); err != nil {
+		var row instanceBlockRow
+		if err := rows.StructScan(&row); err != nil {
 			return nil, 0, err
 		}
-		instances = append(instances, i)
+		instances = append(instances, row.toModel())
 	}
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
@@ -186,62 +259,74 @@ func (r *InstanceRepo) ListBlocks(page, limit int) ([]model.InstanceBlock, int, 
 }
 
 func (r *InstanceRepo) FindBlockByID(id uuid.UUID) (*model.InstanceBlock, error) {
-	i := &model.InstanceBlock{}
-	err := r.db.QueryRow(
+	var row instanceBlockRow
+	err := namedGet(r.db, &row,
 		`SELECT id, host, description, enabled, created_by, created_at, updated_at
-		FROM instance_blocklist WHERE id = $1`, id,
-	).Scan(&i.ID, &i.Host, &i.Description, &i.Enabled,
-		&i.CreatedBy, &i.CreatedAt, &i.UpdatedAt)
+		FROM instance_blocklist WHERE id = :id`,
+		map[string]interface{}{"id": id},
+	)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
-	return i, err
+	if err != nil {
+		return nil, err
+	}
+	block := row.toModel()
+	return &block, nil
 }
 
 func (r *InstanceRepo) FindBlockByHost(host string) (*model.InstanceBlock, error) {
-	i := &model.InstanceBlock{}
-	err := r.db.QueryRow(
+	var row instanceBlockRow
+	err := namedGet(r.db, &row,
 		`SELECT id, host, description, enabled, created_by, created_at, updated_at
-		FROM instance_blocklist WHERE LOWER(host) = $1`, NormalizeHost(host),
-	).Scan(&i.ID, &i.Host, &i.Description, &i.Enabled,
-		&i.CreatedBy, &i.CreatedAt, &i.UpdatedAt)
+		FROM instance_blocklist WHERE LOWER(host) = :host`,
+		map[string]interface{}{"host": NormalizeHost(host)},
+	)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
-	return i, err
+	if err != nil {
+		return nil, err
+	}
+	block := row.toModel()
+	return &block, nil
 }
 
 func (r *InstanceRepo) UpdateBlock(i *model.InstanceBlock) error {
-	_, err := r.db.Exec(
-		`UPDATE instance_blocklist SET description=$1, enabled=$2, updated_at=NOW()
-		WHERE id=$3`,
-		i.Description, i.Enabled, i.ID,
+	_, err := namedExec(r.db,
+		`UPDATE instance_blocklist SET description=:description, enabled=:enabled, updated_at=NOW()
+		WHERE id=:id`,
+		map[string]interface{}{"description": i.Description, "enabled": i.Enabled, "id": i.ID},
 	)
 	return err
 }
 
 func (r *InstanceRepo) DeleteBlock(id uuid.UUID) error {
-	_, err := r.db.Exec(`DELETE FROM instance_blocklist WHERE id = $1`, id)
+	_, err := namedExec(r.db, `DELETE FROM instance_blocklist WHERE id = :id`, map[string]interface{}{"id": id})
 	return err
 }
 
 func (r *InstanceRepo) IsHostBlocked(host string) (bool, error) {
 	var count int
-	err := r.db.QueryRow(
-		`SELECT COUNT(*) FROM instance_blocklist WHERE LOWER(host) = $1 AND enabled = true`, NormalizeHost(host),
-	).Scan(&count)
+	err := namedQueryRow(r.db,
+		`SELECT COUNT(*) FROM instance_blocklist WHERE LOWER(host) = :host AND enabled = true`,
+		map[string]interface{}{"host": NormalizeHost(host)},
+		&count,
+	)
 	return count > 0, err
 }
 
 func (r *InstanceRepo) HasEnabledAdminBlock() (bool, error) {
 	var exists bool
-	err := r.db.QueryRow(
+	err := namedQueryRow(r.db,
 		`SELECT EXISTS (
 			SELECT 1
 			FROM instance_blocklist b
 			JOIN users u ON LOWER(u.misskey_host) = LOWER(b.host)
 			WHERE b.enabled = true AND u.is_admin = true AND u.is_active = true
 		)`,
-	).Scan(&exists)
+		map[string]interface{}{},
+		&exists,
+	)
 	return exists, err
 }
