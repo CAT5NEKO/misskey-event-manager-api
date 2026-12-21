@@ -3,34 +3,60 @@ package repository
 import (
 	"database/sql"
 	"encoding/json"
+	"time"
 
 	"miSchedule/internal/model"
 
 	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 )
 
 type SettingRepo struct {
-	db *sql.DB
+	db *sqlx.DB
+}
+
+type settingRow struct {
+	ID        uuid.UUID       `db:"id"`
+	Key       string          `db:"key"`
+	Value     json.RawMessage `db:"value"`
+	UpdatedBy *uuid.UUID      `db:"updated_by"`
+	UpdatedAt time.Time       `db:"updated_at"`
+}
+
+func (r settingRow) toModel() model.SystemSetting {
+	return model.SystemSetting{
+		ID:        r.ID,
+		Key:       r.Key,
+		Value:     append(json.RawMessage(nil), r.Value...),
+		UpdatedBy: r.UpdatedBy,
+		UpdatedAt: r.UpdatedAt,
+	}
 }
 
 func NewSettingRepo(db *sql.DB) *SettingRepo {
-	return &SettingRepo{db: db}
+	return &SettingRepo{db: newSQLX(db)}
 }
 
 func (r *SettingRepo) Get(key string) (*model.SystemSetting, error) {
-	s := &model.SystemSetting{}
-	err := r.db.QueryRow(
-		`SELECT id, key, value, updated_by, updated_at FROM system_settings WHERE key = $1`, key,
-	).Scan(&s.ID, &s.Key, &s.Value, &s.UpdatedBy, &s.UpdatedAt)
+	var row settingRow
+	err := namedGet(r.db, &row,
+		`SELECT id, key, value, updated_by, updated_at FROM system_settings WHERE key = :key`,
+		map[string]interface{}{"key": key},
+	)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
-	return s, err
+	if err != nil {
+		return nil, err
+	}
+	s := row.toModel()
+	return &s, nil
 }
 
 func (r *SettingRepo) GetAll() ([]model.SystemSetting, error) {
-	rows, err := r.db.Query(
+	rows, err := namedQueryx(r.db,
 		`SELECT id, key, value, updated_by, updated_at FROM system_settings ORDER BY key ASC`,
+		map[string]interface{}{},
 	)
 	if err != nil {
 		return nil, err
@@ -39,21 +65,24 @@ func (r *SettingRepo) GetAll() ([]model.SystemSetting, error) {
 
 	var settings []model.SystemSetting
 	for rows.Next() {
-		var s model.SystemSetting
-		if err := rows.Scan(&s.ID, &s.Key, &s.Value, &s.UpdatedBy, &s.UpdatedAt); err != nil {
+		var row settingRow
+		if err := rows.StructScan(&row); err != nil {
 			return nil, err
 		}
-		settings = append(settings, s)
+		settings = append(settings, row.toModel())
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return settings, nil
 }
 
 func (r *SettingRepo) Upsert(key string, value json.RawMessage, updatedBy uuid.UUID) error {
-	_, err := r.db.Exec(
+	_, err := namedExec(r.db,
 		`INSERT INTO system_settings (key, value, updated_by)
-		VALUES ($1, $2, $3)
-		ON CONFLICT (key) DO UPDATE SET value = $2, updated_by = $3, updated_at = NOW()`,
-		key, value, updatedBy,
+		VALUES (:key, :value, :updated_by)
+		ON CONFLICT (key) DO UPDATE SET value = :value, updated_by = :updated_by, updated_at = NOW()`,
+		map[string]interface{}{"key": key, "value": value, "updated_by": updatedBy},
 	)
 	return err
 }
