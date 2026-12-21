@@ -165,7 +165,7 @@ func eventListFilterSQL(filter string, creatorArg int) string {
 func buildEventListQuery(filterStatus, filter string, userID uuid.UUID, participating bool, limit, offset int) eventListQuery {
 	if participating {
 		args := []interface{}{userID}
-		where := " WHERE ep.user_id = $1"
+		where := " WHERE ep.user_id = $1 AND ep.status IN ('attending', 'pending')"
 		if filter == "" && filterStatus != "" {
 			args = append(args, filterStatus)
 			where += fmt.Sprintf(" AND e.status = $%d", len(args))

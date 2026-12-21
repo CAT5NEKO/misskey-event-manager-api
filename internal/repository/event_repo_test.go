@@ -385,6 +385,31 @@ func TestBuildEventListQueryJoinAndLinkOnly(t *testing.T) {
 	})
 }
 
+func TestBuildEventListQuery_ParticipatingStatusFilter(t *testing.T) {
+	userID := testUserID()
+
+	t.Run("participating excludes declined and unknown statuses", func(t *testing.T) {
+		q := buildEventListQuery("", "", userID, true, 10, 0)
+		for label, sql := range map[string]string{"countSQL": q.countSQL, "querySQL": q.querySQL} {
+			if !strings.Contains(sql, "ep.status IN ('attending', 'pending')") {
+				t.Errorf("%s missing participating status allow-list: %s", label, sql)
+			}
+		}
+		if len(q.countArgs) != 1 || q.countArgs[0] != userID {
+			t.Errorf("countArgs=%v, want [%v]", q.countArgs, userID)
+		}
+	})
+
+	t.Run("non-participating is unaffected", func(t *testing.T) {
+		q := buildEventListQuery("", "", userID, false, 10, 0)
+		for label, sql := range map[string]string{"countSQL": q.countSQL, "querySQL": q.querySQL} {
+			if strings.Contains(sql, "ep.status IN") {
+				t.Errorf("%s must not include participating status filter: %s", label, sql)
+			}
+		}
+	})
+}
+
 func TestBuildEventListQuery_LimitOffsetPlaceholders(t *testing.T) {
 	userID := testUserID()
 	for _, c := range allEventListCases() {
