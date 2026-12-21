@@ -216,6 +216,7 @@ func TestEventRowToModelMapsAllFields(t *testing.T) {
 		Description:        strPtr("description"),
 		Location:           strPtr("location"),
 		Notes:              strPtr("notes"),
+		ContactURL:         strPtr("https://discord.gg/test"),
 		EventDate:          &eventDate,
 		Deadline:           &deadline,
 		NotificationTiming: pq.Int64Array{15, 90},
@@ -237,6 +238,7 @@ func TestEventRowToModelMapsAllFields(t *testing.T) {
 		got.Description == nil || *got.Description != "description" ||
 		got.Location == nil || *got.Location != "location" ||
 		got.Notes == nil || *got.Notes != "notes" ||
+		got.ContactURL == nil || *got.ContactURL != "https://discord.gg/test" ||
 		got.EventDate == nil || !got.EventDate.Equal(eventDate) ||
 		got.Deadline == nil || !got.Deadline.Equal(deadline) ||
 		got.Status != model.EventStatusActive || !got.LinkOnly || !got.LoginRequired ||

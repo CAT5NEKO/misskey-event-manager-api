@@ -15,6 +15,7 @@ type Event struct {
 	Description        *string        `json:"description"`
 	Location           *string        `json:"location"`
 	Notes              *string        `json:"notes"`
+	ContactURL         *string        `json:"contact_url,omitempty"`
 	EventDate          *time.Time     `json:"event_date"`
 	Deadline           *time.Time     `json:"deadline"`
 	NotificationTiming []int          `json:"notification_timing"`
@@ -143,6 +144,7 @@ type CreateEventInput struct {
 	Description        *string    `json:"description"`
 	Location           *string    `json:"location"`
 	Notes              *string    `json:"notes"`
+	ContactURL         *string    `json:"contact_url"`
 	EventDate          *time.Time `json:"event_date"`
 	Deadline           *time.Time `json:"deadline"`
 	NotificationTiming []int      `json:"notification_timing"`
@@ -191,6 +193,7 @@ type UpdateEventInput struct {
 	Description        *string    `json:"description"`
 	Location           *string    `json:"location"`
 	Notes              *string    `json:"notes"`
+	ContactURL         *string    `json:"contact_url"`
 	EventDate          *time.Time `json:"event_date"`
 	Deadline           *time.Time `json:"deadline"`
 	NotificationTiming *[]int     `json:"notification_timing"`

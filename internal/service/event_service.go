@@ -210,6 +210,11 @@ func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID,
 		return nil, &ValidationError{Message: "スケジュールモードが不正です"}
 	}
 
+	contactURL, _, err := normalizeContactURL(input.ContactURL)
+	if err != nil {
+		return nil, err
+	}
+
 	candidateDates := []string{}
 	var creatorMarks []string
 	if scheduleMode == model.EventScheduleModeAmbiguous {
@@ -258,12 +263,17 @@ func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID,
 		}
 	}
 
+	var contactURLPtr *string
+	if contactURL != "" {
+		contactURLPtr = &contactURL
+	}
 	event := &model.Event{
 		CreatorID:          creatorID,
 		Title:              input.Title,
 		Description:        input.Description,
 		Location:           input.Location,
 		Notes:              input.Notes,
+		ContactURL:         contactURLPtr,
 		EventDate:          input.EventDate,
 		Deadline:           input.Deadline,
 		NotificationTiming: input.NotificationTiming,
@@ -496,6 +506,17 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 	}
 	if input.Has("notes") {
 		event.Notes = input.Notes
+	}
+	if input.Has("contact_url") {
+		contactURL, _, err := normalizeContactURL(input.ContactURL)
+		if err != nil {
+			return nil, err
+		}
+		if contactURL == "" {
+			event.ContactURL = nil
+		} else {
+			event.ContactURL = &contactURL
+		}
 	}
 	if input.Has("event_date") && event.ScheduleMode != model.EventScheduleModeAmbiguous {
 		event.EventDate = input.EventDate

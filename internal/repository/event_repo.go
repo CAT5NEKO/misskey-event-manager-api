@@ -31,6 +31,7 @@ type eventRow struct {
 	Description        *string         `db:"description"`
 	Location           *string         `db:"location"`
 	Notes              *string         `db:"notes"`
+	ContactURL         *string         `db:"contact_url"`
 	EventDate          *time.Time      `db:"event_date"`
 	Deadline           *time.Time      `db:"deadline"`
 	NotificationTiming pq.Int64Array   `db:"notification_timing"`
@@ -56,6 +57,7 @@ func (r eventRow) toModel() model.Event {
 		Description:        r.Description,
 		Location:           r.Location,
 		Notes:              r.Notes,
+		ContactURL:         r.ContactURL,
 		EventDate:          r.EventDate,
 		Deadline:           r.Deadline,
 		NotifiedAt:         r.NotifiedAt,
@@ -93,8 +95,8 @@ func (r *EventRepo) Create(event *model.Event) error {
 	}
 
 	return namedQueryRow(r.db,
-		`INSERT INTO events (creator_id, title, description, location, notes, event_date, deadline, notification_timing, status, link_only, login_required, schedule_mode, candidate_dates)
-		VALUES (:creator_id, :title, :description, :location, :notes, :event_date, :deadline, :notification_timing, :status, :link_only, :login_required, :schedule_mode, :candidate_dates)
+		`INSERT INTO events (creator_id, title, description, location, notes, contact_url, event_date, deadline, notification_timing, status, link_only, login_required, schedule_mode, candidate_dates)
+		VALUES (:creator_id, :title, :description, :location, :notes, :contact_url, :event_date, :deadline, :notification_timing, :status, :link_only, :login_required, :schedule_mode, :candidate_dates)
 		RETURNING id, created_at, updated_at`,
 		map[string]interface{}{
 			"creator_id":          event.CreatorID,
@@ -102,6 +104,7 @@ func (r *EventRepo) Create(event *model.Event) error {
 			"description":         event.Description,
 			"location":            event.Location,
 			"notes":               event.Notes,
+			"contact_url":         event.ContactURL,
 			"event_date":          event.EventDate,
 			"deadline":            event.Deadline,
 			"notification_timing": notifTiming,
@@ -118,7 +121,7 @@ func (r *EventRepo) Create(event *model.Event) error {
 func (r *EventRepo) FindByID(id uuid.UUID) (*model.Event, error) {
 	var row eventRow
 	err := namedGet(r.db, &row,
-		`SELECT id, creator_id, title, description, location, notes, event_date, deadline,
+		`SELECT id, creator_id, title, description, location, notes, contact_url, event_date, deadline,
 		 notification_timing, notified_at, status, link_only, login_required, schedule_mode, candidate_dates,
 		 finalized_at, decision_notified_at, finalize_notified_at, created_at, updated_at,
 		 ogp_image IS NOT NULL AS has_ogp_image
@@ -423,6 +426,7 @@ func (r *EventRepo) Update(event *model.Event, candidateDatesChanged bool, creat
 
 	err = namedQueryRow(tx,
 		`UPDATE events SET title=:title, description=:description, location=:location, notes=:notes,
+		 contact_url=:contact_url,
 		 event_date=:event_date, deadline=:deadline, notification_timing=:notification_timing, status=:status, link_only=:link_only,
 		 login_required=:login_required,
 		 candidate_dates=COALESCE(CAST(:candidate_dates AS date[]), candidate_dates), updated_at=NOW()
@@ -433,6 +437,7 @@ func (r *EventRepo) Update(event *model.Event, candidateDatesChanged bool, creat
 			"description":         event.Description,
 			"location":            event.Location,
 			"notes":               event.Notes,
+			"contact_url":         event.ContactURL,
 			"event_date":          event.EventDate,
 			"deadline":            event.Deadline,
 			"notification_timing": notifTiming,

@@ -31,6 +31,7 @@ func TestEventRepoCharacterizationRoundTrip(t *testing.T) {
 		Description:        ptr("description-marker"),
 		Location:           ptr("location-marker"),
 		Notes:              ptr("notes-marker"),
+		ContactURL:         ptr("https://discord.gg/event-marker"),
 		EventDate:          &eventDate,
 		Deadline:           &deadline,
 		NotificationTiming: []int{15, 90},
@@ -50,7 +51,8 @@ func TestEventRepoCharacterizationRoundTrip(t *testing.T) {
 	}
 	if got.Title != "title-marker" || got.Description == nil || *got.Description != "description-marker" ||
 		got.Location == nil || *got.Location != "location-marker" ||
-		got.Notes == nil || *got.Notes != "notes-marker" {
+		got.Notes == nil || *got.Notes != "notes-marker" ||
+		got.ContactURL == nil || *got.ContactURL != "https://discord.gg/event-marker" {
 		t.Errorf("text fields not round-tripped: %+v", got)
 	}
 	if got.EventDate == nil || !got.EventDate.Equal(eventDate) || got.Deadline == nil || !got.Deadline.Equal(deadline) {
@@ -71,6 +73,7 @@ func TestEventRepoCharacterizationRoundTrip(t *testing.T) {
 	got.Description = ptr("description-updated")
 	got.Location = ptr("location-updated")
 	got.Notes = ptr("notes-updated")
+	got.ContactURL = ptr("https://example.com/event-updated")
 	got.Status = model.EventStatusCancelled
 	got.LinkOnly = false
 	got.LoginRequired = false
@@ -85,6 +88,7 @@ func TestEventRepoCharacterizationRoundTrip(t *testing.T) {
 	if after.Title != "title-updated" || after.Description == nil || *after.Description != "description-updated" ||
 		after.Location == nil || *after.Location != "location-updated" ||
 		after.Notes == nil || *after.Notes != "notes-updated" ||
+		after.ContactURL == nil || *after.ContactURL != "https://example.com/event-updated" ||
 		after.Status != model.EventStatusCancelled || after.LinkOnly || after.LoginRequired {
 		t.Errorf("updated fields mismatch: %+v", after)
 	}
