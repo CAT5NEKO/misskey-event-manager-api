@@ -18,6 +18,7 @@ import (
 var (
 	ErrEventNotFound    = errors.New("event not found")
 	ErrPermissionDenied = errors.New("permission denied")
+	ErrLoginRequired    = errors.New("login required")
 	ErrInvalidInput     = errors.New("invalid input")
 )
 
@@ -186,6 +187,10 @@ func (s *EventService) GetEventImage(eventID uuid.UUID) ([]byte, error) {
 	return s.eventRepo.GetOGPImage(eventID)
 }
 
+func (s *EventService) GetPublicEventImage(eventID uuid.UUID) ([]byte, error) {
+	return s.eventRepo.GetPublicOGPImage(eventID)
+}
+
 func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID, ipAddress, userAgent string) (*model.Event, error) {
 	timings := input.NotificationTiming
 	if !input.Has("notification_timing") {
@@ -264,6 +269,7 @@ func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID,
 		NotificationTiming: input.NotificationTiming,
 		Status:             model.EventStatusActive,
 		LinkOnly:           input.LinkOnly != nil && *input.LinkOnly,
+		LoginRequired:      input.LoginRequired != nil && *input.LoginRequired,
 		ScheduleMode:       scheduleMode,
 		CandidateDates:     candidateDates,
 	}
@@ -354,6 +360,9 @@ func (s *EventService) GetByID(eventID uuid.UUID, currentUserID uuid.UUID) (*mod
 	if err != nil || event == nil {
 		return nil, fmt.Errorf("イベントが見つかりません")
 	}
+	if event.LoginRequired && currentUserID == uuid.Nil {
+		return nil, ErrLoginRequired
+	}
 
 	creator, _ := s.userRepo.FindByID(event.CreatorID)
 	if creator != nil {
@@ -370,7 +379,7 @@ func (s *EventService) GetByID(eventID uuid.UUID, currentUserID uuid.UUID) (*mod
 		if u != nil {
 			participants[i].User = u
 		}
-		if p.UserID == currentUserID {
+		if currentUserID != uuid.Nil && p.UserID == currentUserID {
 			status := p.Status
 			event.CurrentUserStatus = &status
 		}
@@ -509,6 +518,9 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 	}
 	if input.LinkOnly != nil {
 		event.LinkOnly = *input.LinkOnly
+	}
+	if input.LoginRequired != nil {
+		event.LoginRequired = *input.LoginRequired
 	}
 
 	eventDateChanged := input.Has("event_date") && event.ScheduleMode != model.EventScheduleModeAmbiguous && !sameMinuteTime(origEventDate, event.EventDate)
