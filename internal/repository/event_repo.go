@@ -39,12 +39,12 @@ func (r *EventRepo) Create(event *model.Event) error {
 	}
 
 	return r.db.QueryRow(
-		`INSERT INTO events (creator_id, title, description, location, notes, event_date, deadline, notification_timing, status, link_only, schedule_mode, candidate_dates)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		`INSERT INTO events (creator_id, title, description, location, notes, event_date, deadline, notification_timing, status, link_only, login_required, schedule_mode, candidate_dates)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		RETURNING id, created_at, updated_at`,
 		event.CreatorID, event.Title, event.Description, event.Location, event.Notes,
 		event.EventDate, event.Deadline, pq.Array(notifTiming), event.Status, event.LinkOnly,
-		event.ScheduleMode, event.CandidateDates,
+		event.LoginRequired, event.ScheduleMode, event.CandidateDates,
 	).Scan(&event.ID, &event.CreatedAt, &event.UpdatedAt)
 }
 
@@ -54,13 +54,13 @@ func (r *EventRepo) FindByID(id uuid.UUID) (*model.Event, error) {
 
 	err := r.db.QueryRow(
 		`SELECT id, creator_id, title, description, location, notes, event_date, deadline,
-		 notification_timing, notified_at, status, link_only, schedule_mode, candidate_dates,
+		 notification_timing, notified_at, status, link_only, login_required, schedule_mode, candidate_dates,
 		 finalized_at, decision_notified_at, finalize_notified_at, created_at, updated_at,
 		 ogp_image IS NOT NULL AS has_ogp_image
 		FROM events WHERE id = $1`, id,
 	).Scan(&event.ID, &event.CreatorID, &event.Title, &event.Description, &event.Location,
 		&event.Notes, &event.EventDate, &event.Deadline, pq.Array(&notifTiming),
-		&event.NotifiedAt, &event.Status, &event.LinkOnly, &event.ScheduleMode,
+		&event.NotifiedAt, &event.Status, &event.LinkOnly, &event.LoginRequired, &event.ScheduleMode,
 		&event.CandidateDates, &event.FinalizedAt, &event.DecisionNotifiedAt,
 		&event.FinalizeNotifiedAt, &event.CreatedAt, &event.UpdatedAt, &event.HasOGPImage)
 	if err == sql.ErrNoRows {
@@ -96,6 +96,18 @@ func (r *EventRepo) GetOGPImage(eventID uuid.UUID) ([]byte, error) {
 	return img, nil
 }
 
+func (r *EventRepo) GetPublicOGPImage(eventID uuid.UUID) ([]byte, error) {
+	var img []byte
+	err := r.db.QueryRow(`SELECT ogp_image FROM events WHERE id = $1 AND login_required = FALSE`, eventID).Scan(&img)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return img, nil
+}
+
 func (r *EventRepo) ClearOGPImage(eventID uuid.UUID) error {
 	_, err := r.db.Exec(
 		`UPDATE events SET ogp_image = NULL, ogp_image_width = NULL, ogp_image_height = NULL, updated_at = NOW() WHERE id = $1`,
@@ -110,7 +122,7 @@ func (r *EventRepo) FindOGPMeta(id uuid.UUID) (string, bool, time.Time, int, int
 	var updatedAt time.Time
 	var width, height int
 	err := r.db.QueryRow(
-		`SELECT title, ogp_image IS NOT NULL, updated_at, COALESCE(ogp_image_width, 0), COALESCE(ogp_image_height, 0) FROM events WHERE id = $1`,
+		`SELECT title, ogp_image IS NOT NULL, updated_at, COALESCE(ogp_image_width, 0), COALESCE(ogp_image_height, 0) FROM events WHERE id = $1 AND login_required = FALSE`,
 		id,
 	).Scan(&title, &hasImage, &updatedAt, &width, &height)
 	if err == sql.ErrNoRows {
@@ -181,7 +193,7 @@ func buildEventListQuery(filterStatus, filter string, userID uuid.UUID, particip
 			countArgs: args,
 			querySQL: `SELECT DISTINCT e.id, e.creator_id, e.title, e.description, e.location, e.notes,
 			 e.event_date, e.deadline, e.notification_timing, e.notified_at,
-			 e.status, e.link_only, e.schedule_mode, e.candidate_dates,
+			 e.status, e.link_only, e.login_required, e.schedule_mode, e.candidate_dates,
 			 e.finalized_at, e.decision_notified_at, e.finalize_notified_at, e.created_at, e.updated_at
 			FROM events e
 			INNER JOIN event_participants ep ON e.id = ep.event_id` + where + `
@@ -210,7 +222,7 @@ func buildEventListQuery(filterStatus, filter string, userID uuid.UUID, particip
 		countArgs: args,
 		querySQL: `SELECT e.id, e.creator_id, e.title, e.description, e.location, e.notes,
 			 e.event_date, e.deadline, e.notification_timing, e.notified_at,
-			 e.status, e.link_only, e.schedule_mode, e.candidate_dates,
+			 e.status, e.link_only, e.login_required, e.schedule_mode, e.candidate_dates,
 			 e.finalized_at, e.decision_notified_at, e.finalize_notified_at, e.created_at, e.updated_at
 			FROM events e` + where + `
 			ORDER BY e.created_at DESC
@@ -250,7 +262,7 @@ func (r *EventRepo) List(filterStatus, filter string, userID uuid.UUID, particip
 		var nt []int64
 		if err := rows.Scan(&e.ID, &e.CreatorID, &e.Title, &e.Description, &e.Location,
 			&e.Notes, &e.EventDate, &e.Deadline, pq.Array(&nt), &e.NotifiedAt,
-			&e.Status, &e.LinkOnly, &e.ScheduleMode, &e.CandidateDates, &e.FinalizedAt,
+			&e.Status, &e.LinkOnly, &e.LoginRequired, &e.ScheduleMode, &e.CandidateDates, &e.FinalizedAt,
 			&e.DecisionNotifiedAt, &e.FinalizeNotifiedAt, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			return nil, 0, err
 		}
@@ -277,7 +289,7 @@ func (r *EventRepo) ListAll(page, limit int) ([]model.Event, int, error) {
 	rows, err := r.db.Query(
 		`SELECT id, creator_id, title, description, location, notes,
 		 event_date, deadline, notification_timing, notified_at,
-		 status, link_only, schedule_mode, candidate_dates,
+		 status, link_only, login_required, schedule_mode, candidate_dates,
 		 finalized_at, decision_notified_at, finalize_notified_at, created_at, updated_at
 		FROM events ORDER BY created_at DESC LIMIT $1 OFFSET $2`,
 		limit, offset,
@@ -293,7 +305,7 @@ func (r *EventRepo) ListAll(page, limit int) ([]model.Event, int, error) {
 		var nt []int64
 		if err := rows.Scan(&e.ID, &e.CreatorID, &e.Title, &e.Description, &e.Location,
 			&e.Notes, &e.EventDate, &e.Deadline, pq.Array(&nt), &e.NotifiedAt,
-			&e.Status, &e.LinkOnly, &e.ScheduleMode, &e.CandidateDates, &e.FinalizedAt,
+			&e.Status, &e.LinkOnly, &e.LoginRequired, &e.ScheduleMode, &e.CandidateDates, &e.FinalizedAt,
 			&e.DecisionNotifiedAt, &e.FinalizeNotifiedAt, &e.CreatedAt, &e.UpdatedAt); err != nil {
 			return nil, 0, err
 		}
@@ -374,12 +386,13 @@ func (r *EventRepo) Update(event *model.Event, candidateDatesChanged bool, creat
 	err = tx.QueryRow(
 		`UPDATE events SET title=$1, description=$2, location=$3, notes=$4,
 		 event_date=$5, deadline=$6, notification_timing=$7, status=$8, link_only=$9,
-		 candidate_dates=COALESCE($10::date[], candidate_dates), updated_at=NOW()
-		WHERE id=$11
+		 login_required=$10,
+		 candidate_dates=COALESCE($11::date[], candidate_dates), updated_at=NOW()
+		WHERE id=$12
 		RETURNING updated_at`,
 		event.Title, event.Description, event.Location, event.Notes,
 		event.EventDate, event.Deadline, pq.Array(notifTiming),
-		event.Status, event.LinkOnly, candidateParam, event.ID,
+		event.Status, event.LinkOnly, event.LoginRequired, candidateParam, event.ID,
 	).Scan(&event.UpdatedAt)
 	if err != nil {
 		return err

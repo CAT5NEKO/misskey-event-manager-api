@@ -75,6 +75,29 @@ func AuthMiddleware(jwtManager *auth.JWTManager, users UserLookup, policy Instan
 	}
 }
 
+func OptionalAuthMiddleware(jwtManager *auth.JWTManager, users UserLookup, policy InstancePolicy) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			authHeader := r.Header.Get("Authorization")
+			if authHeader != "" {
+				parts := strings.SplitN(authHeader, " ", 2)
+				if len(parts) == 2 && parts[0] == "Bearer" {
+					if claims, err := jwtManager.ValidateAccessToken(parts[1]); err == nil {
+						if userID, err := uuid.Parse(claims.UserID); err == nil {
+							if user, err := users.FindByID(userID); err == nil && user != nil && user.IsActive && policy != nil && policy.IsHostAllowed(user.MisskeyHost) {
+								ctx := context.WithValue(r.Context(), UserIDKey, userID)
+								ctx = context.WithValue(ctx, AdminKey, user.IsAdmin)
+								r = r.WithContext(ctx)
+							}
+						}
+					}
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
 func AdminOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !IsAdmin(r) {

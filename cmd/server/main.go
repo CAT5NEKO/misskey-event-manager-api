@@ -170,6 +170,7 @@ func main() {
 		})
 
 		r.Get("/ogp/events/{id}/image", eventHandler.GetOGPImage)
+		r.With(middleware.OptionalAuthMiddleware(jwtManager, userRepo, authService)).Get("/events/{id}", eventHandler.Get)
 
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.BodyLimit(1 << 20))
@@ -189,6 +190,7 @@ func main() {
 				r.Delete("/auth/account", authHandler.DeleteAccount)
 			})
 
+			r.Get("/events/{id}/image", eventHandler.GetEventImage)
 			r.With(middleware.BodyLimit(image.MaxInputBytes)).Post("/events/{id}/image", eventHandler.UploadImage)
 			r.Delete("/events/{id}/image", eventHandler.DeleteImage)
 
@@ -198,7 +200,6 @@ func main() {
 				r.Get("/events", eventHandler.List)
 				r.Get("/events/remaining", eventHandler.GetLimitInfo)
 				r.Post("/events", eventHandler.Create)
-				r.Get("/events/{id}", eventHandler.Get)
 				r.Put("/events/{id}", eventHandler.Update)
 				r.Delete("/events/{id}", eventHandler.Delete)
 				r.Post("/events/{id}/join", eventHandler.Join)

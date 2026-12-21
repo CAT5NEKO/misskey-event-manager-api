@@ -121,11 +121,23 @@ func (h *EventHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userID, _ := middleware.GetUserID(r)
+	userID, err := middleware.GetUserID(r)
+	if err != nil {
+		userID = uuid.Nil
+	}
 
 	event, err := h.eventService.GetByID(eventID, userID)
 	if err != nil {
+		if errors.Is(err, service.ErrLoginRequired) {
+			respondError(w, http.StatusUnauthorized, "このイベントの閲覧にはログインが必要です")
+			return
+		}
 		respondError(w, http.StatusNotFound, err.Error())
+		return
+	}
+
+	if userID == uuid.Nil {
+		respondJSON(w, http.StatusOK, event.Public())
 		return
 	}
 
@@ -343,7 +355,7 @@ func (h *EventHandler) DeleteImage(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, map[string]bool{"has_ogp_image": false})
 }
 
-func (h *EventHandler) GetOGPImage(w http.ResponseWriter, r *http.Request) {
+func (h *EventHandler) GetEventImage(w http.ResponseWriter, r *http.Request) {
 	eventID, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		http.Error(w, "invalid event id", http.StatusBadRequest)
@@ -351,6 +363,30 @@ func (h *EventHandler) GetOGPImage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	img, err := h.eventService.GetEventImage(eventID)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(img) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+
+	w.Header().Set("Content-Type", "image/jpeg")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	w.Write(img)
+}
+
+func (h *EventHandler) GetOGPImage(w http.ResponseWriter, r *http.Request) {
+	eventID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		http.Error(w, "invalid event id", http.StatusBadRequest)
+		return
+	}
+
+	img, err := h.eventService.GetPublicEventImage(eventID)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, err.Error())
 		return
