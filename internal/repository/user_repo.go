@@ -61,14 +61,14 @@ func (r *UserRepo) Create(user *model.User) error {
 		VALUES (:misskey_user_id, :misskey_username, :misskey_host, :misskey_token, :name, :avatar_url, :is_admin, :is_active)
 		RETURNING id, created_at, updated_at`,
 		map[string]interface{}{
-			"misskey_user_id":   user.MisskeyUserID,
-			"misskey_username":  user.MisskeyUsername,
-			"misskey_host":      user.MisskeyHost,
-			"misskey_token":     user.MisskeyToken,
-			"name":              user.Name,
-			"avatar_url":        user.AvatarURL,
-			"is_admin":          user.IsAdmin,
-			"is_active":         user.IsActive,
+			"misskey_user_id":  user.MisskeyUserID,
+			"misskey_username": user.MisskeyUsername,
+			"misskey_host":     user.MisskeyHost,
+			"misskey_token":    user.MisskeyToken,
+			"name":             user.Name,
+			"avatar_url":       user.AvatarURL,
+			"is_admin":         user.IsAdmin,
+			"is_active":        user.IsActive,
 		},
 		&user.ID, &user.CreatedAt, &user.UpdatedAt,
 	)
