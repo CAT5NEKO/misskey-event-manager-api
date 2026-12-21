@@ -3,18 +3,49 @@ package repository
 import (
 	"database/sql"
 	"encoding/json"
-	"strconv"
 	"time"
 
 	"miSchedule/internal/model"
+
+	"github.com/google/uuid"
+	"github.com/jmoiron/sqlx"
 )
 
 type AuditLogRepo struct {
-	db *sql.DB
+	db *sqlx.DB
 }
 
 func NewAuditLogRepo(db *sql.DB) *AuditLogRepo {
-	return &AuditLogRepo{db: db}
+	return &AuditLogRepo{db: newSQLX(db)}
+}
+
+type auditLogRow struct {
+	ID         uuid.UUID  `db:"id"`
+	ActorID    *uuid.UUID `db:"actor_id"`
+	Action     string     `db:"action"`
+	TargetType *string    `db:"target_type"`
+	TargetID   *uuid.UUID `db:"target_id"`
+	Details    []byte     `db:"details"`
+	IPAddress  *string    `db:"ip_address"`
+	UserAgent  *string    `db:"user_agent"`
+	CreatedAt  time.Time  `db:"created_at"`
+}
+
+func (r auditLogRow) toModel() model.AuditLog {
+	log := model.AuditLog{
+		ID:         r.ID,
+		ActorID:    r.ActorID,
+		Action:     r.Action,
+		TargetType: r.TargetType,
+		TargetID:   r.TargetID,
+		IPAddress:  r.IPAddress,
+		UserAgent:  r.UserAgent,
+		CreatedAt:  r.CreatedAt,
+	}
+	if len(r.Details) > 0 {
+		log.Details = append(json.RawMessage(nil), r.Details...)
+	}
+	return log
 }
 
 func (r *AuditLogRepo) Create(log *model.AuditLog) error {
@@ -23,52 +54,51 @@ func (r *AuditLogRepo) Create(log *model.AuditLog) error {
 		detailsParam = log.Details
 	}
 
-	return r.db.QueryRow(
+	return namedQueryRow(r.db,
 		`INSERT INTO audit_logs (actor_id, action, target_type, target_id, details, ip_address, user_agent)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		VALUES (:actor_id, :action, :target_type, :target_id, :details, :ip_address, :user_agent)
 		RETURNING id, created_at`,
-		log.ActorID, log.Action, log.TargetType, log.TargetID,
-		detailsParam, log.IPAddress, log.UserAgent,
-	).Scan(&log.ID, &log.CreatedAt)
+		map[string]interface{}{
+			"actor_id":    log.ActorID,
+			"action":      log.Action,
+			"target_type": log.TargetType,
+			"target_id":   log.TargetID,
+			"details":     detailsParam,
+			"ip_address":  log.IPAddress,
+			"user_agent":  log.UserAgent,
+		},
+		&log.ID, &log.CreatedAt,
+	)
 }
 
 func (r *AuditLogRepo) List(params model.AuditLogListParams) (*model.PaginatedAuditLogs, error) {
 	baseWhere := ` WHERE 1=1`
-	args := []interface{}{}
-	argIdx := 1
+	args := map[string]interface{}{}
 
 	if params.ActorID != nil {
-		baseWhere += ` AND actor_id = $` + strconv.Itoa(argIdx)
-		args = append(args, *params.ActorID)
-		argIdx++
+		baseWhere += ` AND actor_id = :actor_id`
+		args["actor_id"] = *params.ActorID
 	}
 	if params.Action != nil {
-		baseWhere += ` AND action = $` + strconv.Itoa(argIdx)
-		args = append(args, *params.Action)
-		argIdx++
+		baseWhere += ` AND action = :action`
+		args["action"] = *params.Action
 	}
 	if params.TargetType != nil {
-		baseWhere += ` AND target_type = $` + strconv.Itoa(argIdx)
-		args = append(args, *params.TargetType)
-		argIdx++
+		baseWhere += ` AND target_type = :target_type`
+		args["target_type"] = *params.TargetType
 	}
 	if params.From != nil {
-		baseWhere += ` AND created_at >= $` + strconv.Itoa(argIdx)
-		args = append(args, *params.From)
-		argIdx++
+		baseWhere += ` AND created_at >= :from`
+		args["from"] = *params.From
 	}
 	if params.To != nil {
-		baseWhere += ` AND created_at <= $` + strconv.Itoa(argIdx)
-		args = append(args, *params.To)
-		argIdx++
+		baseWhere += ` AND created_at <= :to`
+		args["to"] = *params.To
 	}
 
 	var total int
 	countQuery := `SELECT COUNT(*) FROM audit_logs` + baseWhere
-	countArgs := make([]interface{}, len(args))
-	copy(countArgs, args)
-	err := r.db.QueryRow(countQuery, countArgs...).Scan(&total)
-	if err != nil {
+	if err := namedQueryRow(r.db, countQuery, args, &total); err != nil {
 		return nil, err
 	}
 
@@ -79,12 +109,12 @@ func (r *AuditLogRepo) List(params model.AuditLogListParams) (*model.PaginatedAu
 		params.Page = 1
 	}
 	offset := (params.Page - 1) * params.Limit
+	args["limit"] = params.Limit
+	args["offset"] = offset
 
 	selectQuery := `SELECT id, actor_id, action, target_type, target_id, details, ip_address, user_agent, created_at
-		FROM audit_logs` + baseWhere + ` ORDER BY created_at DESC LIMIT $` + strconv.Itoa(argIdx) + ` OFFSET $` + strconv.Itoa(argIdx+1)
-	args = append(args, params.Limit, offset)
-
-	rows, err := r.db.Query(selectQuery, args...)
+		FROM audit_logs` + baseWhere + ` ORDER BY created_at DESC LIMIT :limit OFFSET :offset`
+	rows, err := namedQueryx(r.db, selectQuery, args)
 	if err != nil {
 		return nil, err
 	}
@@ -92,16 +122,11 @@ func (r *AuditLogRepo) List(params model.AuditLogListParams) (*model.PaginatedAu
 
 	logs := make([]model.AuditLog, 0)
 	for rows.Next() {
-		var l model.AuditLog
-		var detailsBytes []byte
-		if err := rows.Scan(&l.ID, &l.ActorID, &l.Action, &l.TargetType, &l.TargetID,
-			&detailsBytes, &l.IPAddress, &l.UserAgent, &l.CreatedAt); err != nil {
+		var row auditLogRow
+		if err := rows.StructScan(&row); err != nil {
 			return nil, err
 		}
-		if len(detailsBytes) > 0 {
-			l.Details = json.RawMessage(detailsBytes)
-		}
-		logs = append(logs, l)
+		logs = append(logs, row.toModel())
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -116,6 +141,6 @@ func (r *AuditLogRepo) List(params model.AuditLogListParams) (*model.PaginatedAu
 }
 
 func (r *AuditLogRepo) DeleteOlderThan(before time.Time) error {
-	_, err := r.db.Exec(`DELETE FROM audit_logs WHERE created_at < $1`, before)
+	_, err := namedExec(r.db, `DELETE FROM audit_logs WHERE created_at < :before`, map[string]interface{}{"before": before})
 	return err
 }
