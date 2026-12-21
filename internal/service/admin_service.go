@@ -398,14 +398,43 @@ func (s *AdminService) GetSettings() (map[string]json.RawMessage, error) {
 }
 
 func (s *AdminService) UpdateSettings(input map[string]json.RawMessage, adminID uuid.UUID, ipAddress, userAgent string) error {
+	normalized := make(map[string]json.RawMessage, len(input))
 	for key, value := range input {
-		if err := validateSetting(key, value); err != nil {
+		next, err := normalizeSettingValue(key, value)
+		if err != nil {
+			return err
+		}
+		normalized[key] = next
+	}
+
+	var restrict bool
+	if raw, ok := normalized[settingContactURLRestrict]; ok {
+		_ = json.Unmarshal(raw, &restrict)
+	} else if existing, err := s.settingRepo.Get(settingContactURLRestrict); err != nil {
+		return err
+	} else if existing != nil && len(existing.Value) > 0 {
+		if err := json.Unmarshal(existing.Value, &restrict); err != nil {
 			return err
 		}
 	}
+	if restrict {
+		var hosts []string
+		if raw, ok := normalized[settingContactURLAllowedHosts]; ok {
+			_ = json.Unmarshal(raw, &hosts)
+		} else if existing, err := s.settingRepo.Get(settingContactURLAllowedHosts); err != nil {
+			return err
+		} else if existing != nil && len(existing.Value) > 0 {
+			if err := json.Unmarshal(existing.Value, &hosts); err != nil {
+				return err
+			}
+		}
+		if len(hosts) == 0 {
+			return &ValidationError{Message: "許可リストを有効にする場合は1件以上登録してください"}
+		}
+	}
 
-	keys := make([]string, 0, len(input))
-	for key, value := range input {
+	keys := make([]string, 0, len(normalized))
+	for key, value := range normalized {
 		if err := s.settingRepo.Upsert(key, value, adminID); err != nil {
 			return err
 		}
@@ -416,50 +445,79 @@ func (s *AdminService) UpdateSettings(input map[string]json.RawMessage, adminID 
 }
 
 func validateSetting(key string, value json.RawMessage) error {
+	_, err := normalizeSettingValue(key, value)
+	return err
+}
+
+func normalizeSettingValue(key string, value json.RawMessage) (json.RawMessage, error) {
 	switch key {
 	case "app.name":
 		var name string
 		if err := json.Unmarshal(value, &name); err != nil {
-			return &ValidationError{Message: "アプリ名は文字列で指定してください"}
+			return nil, &ValidationError{Message: "アプリ名は文字列で指定してください"}
 		}
 		if utf8.RuneCountInString(name) > 100 {
-			return &ValidationError{Message: "アプリ名は100文字以内で指定してください"}
+			return nil, &ValidationError{Message: "アプリ名は100文字以内で指定してください"}
 		}
 	case "notification.default_timing":
 		var timings []int
 		if err := json.Unmarshal(value, &timings); err != nil {
-			return &ValidationError{Message: "通知タイミングは整数の配列で指定してください"}
+			return nil, &ValidationError{Message: "通知タイミングは整数の配列で指定してください"}
 		}
 		for _, v := range timings {
 			if v <= 0 {
-				return &ValidationError{Message: "通知タイミングは正の値で指定してください"}
+				return nil, &ValidationError{Message: "通知タイミングは正の値で指定してください"}
 			}
 			if v > maxTimingMinutes {
-				return &ValidationError{Message: "通知タイミングが大きすぎます"}
+				return nil, &ValidationError{Message: "通知タイミングが大きすぎます"}
 			}
 		}
 	case "events.max_per_user":
 		var maxPerUser int
 		if err := json.Unmarshal(value, &maxPerUser); err != nil {
-			return &ValidationError{Message: "イベント上限数は整数で指定してください"}
+			return nil, &ValidationError{Message: "イベント上限数は整数で指定してください"}
 		}
 		if maxPerUser < 0 {
-			return &ValidationError{Message: "イベント上限数は0以上で指定してください"}
+			return nil, &ValidationError{Message: "イベント上限数は0以上で指定してください"}
 		}
 	case "users.allow_self_delete":
 		var allow bool
 		if err := json.Unmarshal(value, &allow); err != nil {
-			return &ValidationError{Message: "自己削除設定は真偽値で指定してください"}
+			return nil, &ValidationError{Message: "自己削除設定は真偽値で指定してください"}
 		}
 	case model.InstanceModeSettingKey:
 		var mode string
 		if err := json.Unmarshal(value, &mode); err != nil || !model.IsValidInstanceMode(mode) {
-			return &ValidationError{Message: "インスタンスの許可方式が不正です"}
+			return nil, &ValidationError{Message: "インスタンスの許可方式が不正です"}
 		}
+	case settingContactURLRestrict:
+		var restrict bool
+		if err := json.Unmarshal(value, &restrict); err != nil {
+			return nil, &ValidationError{Message: "連絡ツールURLの許可リスト制限は真偽値で指定してください"}
+		}
+		encoded, err := json.Marshal(restrict)
+		if err != nil {
+			return nil, err
+		}
+		return encoded, nil
+	case settingContactURLAllowedHosts:
+		var hosts []string
+		if err := json.Unmarshal(value, &hosts); err != nil {
+			return nil, &ValidationError{Message: "許可ホストは文字列の配列で指定してください"}
+		}
+		normalized, err := normalizeAllowedHosts(hosts)
+		if err != nil {
+			return nil, err
+		}
+		encoded, err := json.Marshal(normalized)
+		if err != nil {
+			return nil, err
+		}
+		return encoded, nil
 	default:
-		return &ValidationError{Message: fmt.Sprintf("不明な設定キーです: %s", key)}
+		return nil, &ValidationError{Message: fmt.Sprintf("不明な設定キーです: %s", key)}
 	}
-	return nil
+	return value, nil
 }
 
 func (s *AdminService) CleanupAuditLogs() error {

@@ -210,7 +210,7 @@ func (s *EventService) Create(input model.CreateEventInput, creatorID uuid.UUID,
 		return nil, &ValidationError{Message: "スケジュールモードが不正です"}
 	}
 
-	contactURL, _, err := normalizeContactURL(input.ContactURL)
+	contactURL, _, err := s.validateContactURL(input.ContactURL)
 	if err != nil {
 		return nil, err
 	}
@@ -405,6 +405,9 @@ func (s *EventService) GetByID(eventID uuid.UUID, currentUserID uuid.UUID) (*mod
 		}
 		event.BestDates = bestDates(event.CandidateDates, marksList)
 	}
+	if event.ContactURL != nil && !s.contactURLVisibleForUser(event, currentUserID) {
+		event.ContactURL = nil
+	}
 
 	return event, nil
 }
@@ -508,7 +511,7 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 		event.Notes = input.Notes
 	}
 	if input.Has("contact_url") {
-		contactURL, _, err := normalizeContactURL(input.ContactURL)
+		contactURL, _, err := s.validateContactURL(input.ContactURL)
 		if err != nil {
 			return nil, err
 		}

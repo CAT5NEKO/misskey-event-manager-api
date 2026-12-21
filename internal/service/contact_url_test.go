@@ -77,3 +77,94 @@ func TestNormalizeContactURL(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeAllowedHostsAndMatching(t *testing.T) {
+	valid := []struct {
+		input string
+		want  string
+	}{
+		{"example.com", "example.com"},
+		{" Example.COM. ", "example.com"},
+		{"*.Example.com", "*.example.com"},
+		{"*.sub.example.com", "*.sub.example.com"},
+	}
+	for _, c := range valid {
+		got, err := normalizeAllowedHost(c.input)
+		if err != nil || got != c.want {
+			t.Errorf("normalizeAllowedHost(%q) = (%q, %v), want (%q, nil)", c.input, got, err, c.want)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"   ",
+		"https://example.com",
+		"example.com/path",
+		"example.com:443",
+		"user@example.com",
+		"localhost",
+		"foo.localhost",
+		"example.local",
+		"example.internal",
+		"127.0.0.1",
+		"10.0.0.1",
+		"8.8.8.8",
+		"::1",
+		"*",
+		"*.com",
+		"*.*.example.com",
+		"bad_host.example",
+		"exa mple.com",
+		"例え.テスト",
+	}
+	for _, input := range invalid {
+		if got, err := normalizeAllowedHost(input); err == nil {
+			t.Errorf("normalizeAllowedHost(%q) accepted: %q", input, got)
+		}
+	}
+
+	normalized, err := normalizeAllowedHosts([]string{
+		"Discord.GG.", "discord.gg", "*.Example.com", " ", "slack.com",
+	})
+	if err != nil {
+		t.Fatalf("normalizeAllowedHosts: %v", err)
+	}
+	want := []string{"discord.gg", "*.example.com", "slack.com"}
+	if len(normalized) != len(want) {
+		t.Fatalf("normalizeAllowedHosts = %v, want %v", normalized, want)
+	}
+	for i := range want {
+		if normalized[i] != want[i] {
+			t.Errorf("normalized[%d] = %q, want %q", i, normalized[i], want[i])
+		}
+	}
+
+	tooMany := make([]string, maxContactURLAllowedHosts+1)
+	for i := range tooMany {
+		tooMany[i] = "host.example.com"
+	}
+	if _, err := normalizeAllowedHosts(tooMany); err == nil {
+		t.Errorf("normalizeAllowedHosts accepted %d entries", len(tooMany))
+	}
+
+	allowed := []string{"discord.gg", "*.example.com"}
+	cases := []struct {
+		host string
+		want bool
+	}{
+		{"discord.gg", true},
+		{"DISCORD.GG.", true},
+		{"sub.discord.gg", false},
+		{"example.com", false},
+		{"chat.example.com", true},
+		{"a.b.example.com", true},
+		{"evil-example.com", false},
+		{"example.com.evil.com", false},
+		{"notexample.com", false},
+	}
+	for _, c := range cases {
+		if got := contactURLHostAllowed(c.host, allowed); got != c.want {
+			t.Errorf("contactURLHostAllowed(%q) = %v, want %v", c.host, got, c.want)
+		}
+	}
+}
