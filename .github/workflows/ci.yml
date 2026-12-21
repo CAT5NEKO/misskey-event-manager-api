@@ -55,3 +55,25 @@ jobs:
 
       - name: Test (${{ matrix.tz }})
         run: go test -race ./...
+
+  notify-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [backend]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify release workflow
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          BACKEND_REPO: ${{ github.repository }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          if printf '%s\n' "${COMMIT_MESSAGE:-}" | grep -Fq '[skip release]'; then
+            echo "コミットメッセージに [skip release] が含まれているため、自動リリースをスキップします。"
+            exit 0
+          fi
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "Secrets の RELEASE_TOKEN が設定されていません。" >&2
+            exit 1
+          fi
+          gh api --method POST "repos/${BACKEND_REPO}/dispatches" -f event_type=main-updated >/dev/null

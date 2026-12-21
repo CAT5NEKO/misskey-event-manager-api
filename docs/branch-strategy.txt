@@ -13,16 +13,21 @@ stg ブランチと rc タグは使わない。
 本番環境へは main ではなくバージョンタグを基準にデプロイする。
 frontend と backend は同じバージョンタグを使う。
 バージョンタグは手動で push せず GitHub Actions の Release workflow から作成する。
-Release workflow は backend リポジトリにあり、frontend と backend の main で CI が成功していることを確認してから
+Release workflow は backend リポジトリにある。
+main へ push され CI が成功すると、frontend と backend の CI から Release workflow が自動で起動する。
+自動リリースでは常に minor を上げる。
+大きな変更は Release workflow を手動で実行して major を選ぶ。
+緊急修正は Release workflow を手動で実行して patch を選ぶ。
+Release workflow は frontend と backend の main で CI が成功していることを確認してから
 両方の main の先頭に同じ vX.Y.Z タグと GitHub Release を作成する。
-通常は minor を選ぶ。
-大きな変更は major を選ぶ。
-緊急修正は patch を選ぶ。
-最初のリリースは minor を選ぶと v0.1.0 になる。
+最初の自動リリースは v0.1.0 になる。
+最新タグがすでに両方の main の先頭を指している場合、自動起動では新しいタグを作成しない。
+frontend と backend を両方変更するときは、それぞれの最新コミットのメッセージに [skip release] を含める。
+両方の push と CI 完了後に Release workflow を手動で1回実行する。
 バージョンタグは削除も含めて手動で変更しない。
 
 Release workflow の準備
-backend リポジトリの Secrets に RELEASE_TOKEN を登録する。
+backend リポジトリと frontend リポジトリの Secrets に RELEASE_TOKEN を登録する。
 RELEASE_TOKEN は frontend と backend の両方に対して Contents の読み書きと Actions の読み取りができる fine-grained PAT にする。
 
 ローカルフック

@@ -12,6 +12,9 @@ on:
           - minor
           - major
           - patch
+  repository_dispatch:
+    types:
+      - main-updated
 
 permissions:
   contents: write
@@ -25,7 +28,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-      BUMP: ${{ inputs.bump }}
+      EVENT_NAME: ${{ github.event_name }}
+      INPUT_BUMP: ${{ inputs.bump }}
       BACKEND_REPO: ${{ github.repository }}
       FRONTEND_REPO: ${{ github.repository_owner }}/misskey-event-manager-front
     steps:
@@ -39,9 +43,14 @@ jobs:
             exit 1
           fi
 
-          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
-            echo "Release workflow は main ブランチから実行してください。" >&2
-            exit 1
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+              echo "Release workflow は main ブランチから実行してください。" >&2
+              exit 1
+            fi
+            BUMP="$INPUT_BUMP"
+          else
+            BUMP="minor"
           fi
 
           get_main_sha() {
@@ -49,22 +58,33 @@ jobs:
             gh api "repos/${repo}/commits/main" --jq .sha
           }
 
-          check_ci() {
+          wait_for_ci() {
             local repo="$1"
             local sha="$2"
-            local runs status conclusion url
-            runs=$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?branch=main&per_page=30")
-            status=$(jq -r --arg sha "$sha" '[.workflow_runs[] | select(.head_sha == $sha)][0].status // empty' <<<"$runs")
-            conclusion=$(jq -r --arg sha "$sha" '[.workflow_runs[] | select(.head_sha == $sha)][0].conclusion // empty' <<<"$runs")
-            url=$(jq -r --arg sha "$sha" '[.workflow_runs[] | select(.head_sha == $sha)][0].html_url // empty' <<<"$runs")
-            if [ -z "$status" ]; then
-              echo "${repo} の main (${sha}) の CI 実行が見つかりません。CI の完了後に再実行してください。" >&2
-              return 1
-            fi
-            if [ "$status" != "completed" ] || [ "$conclusion" != "success" ]; then
-              echo "${repo} の main (${sha}) の CI が成功していません。status=${status} conclusion=${conclusion} url=${url}" >&2
-              return 1
-            fi
+            local attempt runs status conclusion url
+            for attempt in $(seq 1 60); do
+              runs=$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?branch=main&per_page=30")
+              status=$(jq -r --arg sha "$sha" '[.workflow_runs[] | select(.head_sha == $sha)][0].status // empty' <<<"$runs")
+              conclusion=$(jq -r --arg sha "$sha" '[.workflow_runs[] | select(.head_sha == $sha)][0].conclusion // empty' <<<"$runs")
+              url=$(jq -r --arg sha "$sha" '[.workflow_runs[] | select(.head_sha == $sha)][0].html_url // empty' <<<"$runs")
+              if [ "$status" = "completed" ] && [ "$conclusion" = "success" ]; then
+                return 0
+              fi
+              if [ "$status" = "completed" ]; then
+                echo "${repo} の main (${sha}) の CI が成功していません。status=${status} conclusion=${conclusion} url=${url}" >&2
+                return 1
+              fi
+              if [ -z "$status" ]; then
+                echo "${repo} の main (${sha}) の CI 実行を待っています。" >&2
+              else
+                echo "${repo} の main (${sha}) の CI 完了を待っています。status=${status}" >&2
+              fi
+              if [ "$attempt" -lt 60 ]; then
+                sleep 10
+              fi
+            done
+            echo "${repo} の main (${sha}) の CI が時間内に完了しませんでした。" >&2
+            return 1
           }
 
           list_version_tags() {
@@ -74,11 +94,25 @@ jobs:
               | sort -V
           }
 
+          get_tag_sha() {
+            local repo="$1"
+            local tag="$2"
+            local ref object_sha object_type
+            ref=$(gh api "repos/${repo}/git/ref/tags/${tag}")
+            object_sha=$(jq -r '.object.sha // empty' <<<"$ref")
+            object_type=$(jq -r '.object.type // empty' <<<"$ref")
+            if [ "$object_type" = "tag" ]; then
+              gh api "repos/${repo}/git/tags/${object_sha}" --jq '.object.sha'
+            else
+              printf '%s\n' "$object_sha"
+            fi
+          }
+
           backend_sha=$(get_main_sha "$BACKEND_REPO")
           frontend_sha=$(get_main_sha "$FRONTEND_REPO")
 
-          check_ci "$BACKEND_REPO" "$backend_sha"
-          check_ci "$FRONTEND_REPO" "$frontend_sha"
+          wait_for_ci "$BACKEND_REPO" "$backend_sha"
+          wait_for_ci "$FRONTEND_REPO" "$frontend_sha"
 
           backend_tags=$(list_version_tags "$BACKEND_REPO")
           frontend_tags=$(list_version_tags "$FRONTEND_REPO")
@@ -92,6 +126,21 @@ jobs:
           fi
 
           latest_tag=$(printf '%s\n' "$backend_tags" | tail -n 1)
+
+          if [ "$EVENT_NAME" = "repository_dispatch" ] && [ -n "$latest_tag" ]; then
+            backend_tag_sha=$(get_tag_sha "$BACKEND_REPO" "$latest_tag")
+            frontend_tag_sha=$(get_tag_sha "$FRONTEND_REPO" "$latest_tag")
+            if [ "$backend_tag_sha" = "$backend_sha" ] && [ "$frontend_tag_sha" = "$frontend_sha" ]; then
+              echo "${latest_tag} は現在の frontend と backend の main と一致するため、新しいリリースを作成しません。"
+              {
+                echo "## リリースなし"
+                echo ""
+                echo "${latest_tag} は現在の frontend と backend の main と一致しています。"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+
           major=0
           minor=0
           patch=0
