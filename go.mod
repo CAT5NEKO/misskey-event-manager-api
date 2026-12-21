@@ -12,3 +12,5 @@ require (
 )
 
 require golang.org/x/image v0.48.0
+
+require github.com/jmoiron/sqlx v1.4.0
