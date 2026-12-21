@@ -1,0 +1,30 @@
+miSchedule ブランチ運用
+
+対象
+frontend と backend の両リポジトリで同じ運用を使う。
+
+ブランチ
+main のみを使う。
+通常の開発は main に直接コミットしてよい。
+必要なら feat/xxx や fix/xxx などの短期ブランチを使ってもよいが必須ではない。
+stg ブランチと rc タグは使わない。
+
+バージョンとタグ
+本番環境へは main ではなくバージョンタグを基準にデプロイする。
+frontend と backend は同じバージョンタグを使う。
+バージョンタグは手動で push せず GitHub Actions の Release workflow から作成する。
+Release workflow は backend リポジトリにあり、frontend と backend の main で CI が成功していることを確認してから
+両方の main の先頭に同じ vX.Y.Z タグと GitHub Release を作成する。
+通常は minor を選ぶ。
+大きな変更は major を選ぶ。
+緊急修正は patch を選ぶ。
+最初のリリースは minor を選ぶと v0.1.0 になる。
+バージョンタグは削除も含めて手動で変更しない。
+
+Release workflow の準備
+backend リポジトリの Secrets に RELEASE_TOKEN を登録する。
+RELEASE_TOKEN は frontend と backend の両方に対して Contents の読み書きと Actions の読み取りができる fine-grained PAT にする。
+
+ローカルフック
+各リポジトリで git config core.hooksPath .githooks を実行する。
+pre-push フックはバージョンタグの手動 push と main の削除・強制 push を拒否する。

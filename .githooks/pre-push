@@ -1,0 +1,43 @@
+#!/bin/sh
+
+zero=0000000000000000000000000000000000000000
+status=0
+
+reject() {
+  echo "pre-push: $1" >&2
+  status=1
+}
+
+is_version_tag() {
+  case "$1" in
+    refs/tags/v[0-9]*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ -z "${local_ref:-}" ]; then
+    continue
+  fi
+
+  if is_version_tag "$local_ref" || is_version_tag "$remote_ref"; then
+    reject "バージョンタグは手動で push できません。GitHub Actions の Release workflow から作成してください。"
+    continue
+  fi
+
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    if [ "$local_sha" = "$zero" ]; then
+      reject "main ブランチは削除できません。"
+      continue
+    fi
+
+    if [ "$remote_sha" != "$zero" ]; then
+      if ! git merge-base --is-ancestor "$remote_sha" "$local_sha" >/dev/null 2>&1; then
+        reject "main ブランチへの強制 push はできません。リモートの最新を取得してから push してください。"
+        continue
+      fi
+    fi
+  fi
+done
+
+exit "$status"

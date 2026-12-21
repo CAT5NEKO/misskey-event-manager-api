@@ -1,0 +1,176 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: バージョンの上げ方
+        required: true
+        default: minor
+        type: choice
+        options:
+          - minor
+          - major
+          - patch
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+      BUMP: ${{ inputs.bump }}
+      BACKEND_REPO: ${{ github.repository }}
+      FRONTEND_REPO: ${{ github.repository_owner }}/misskey-event-manager-front
+    steps:
+      - name: Create release tags and GitHub Releases
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "Secrets の RELEASE_TOKEN が設定されていません。" >&2
+            exit 1
+          fi
+
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "Release workflow は main ブランチから実行してください。" >&2
+            exit 1
+          fi
+
+          get_main_sha() {
+            local repo="$1"
+            gh api "repos/${repo}/commits/main" --jq .sha
+          }
+
+          check_ci() {
+            local repo="$1"
+            local sha="$2"
+            local runs status conclusion url
+            runs=$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?branch=main&per_page=30")
+            status=$(jq -r --arg sha "$sha" '[.workflow_runs[] | select(.head_sha == $sha)][0].status // empty' <<<"$runs")
+            conclusion=$(jq -r --arg sha "$sha" '[.workflow_runs[] | select(.head_sha == $sha)][0].conclusion // empty' <<<"$runs")
+            url=$(jq -r --arg sha "$sha" '[.workflow_runs[] | select(.head_sha == $sha)][0].html_url // empty' <<<"$runs")
+            if [ -z "$status" ]; then
+              echo "${repo} の main (${sha}) の CI 実行が見つかりません。CI の完了後に再実行してください。" >&2
+              return 1
+            fi
+            if [ "$status" != "completed" ] || [ "$conclusion" != "success" ]; then
+              echo "${repo} の main (${sha}) の CI が成功していません。status=${status} conclusion=${conclusion} url=${url}" >&2
+              return 1
+            fi
+          }
+
+          list_version_tags() {
+            local repo="$1"
+            gh api --paginate "repos/${repo}/tags?per_page=100" --jq '.[].name' \
+              | sed -n -E '/^v[0-9]+\.[0-9]+\.[0-9]+$/p' \
+              | sort -V
+          }
+
+          backend_sha=$(get_main_sha "$BACKEND_REPO")
+          frontend_sha=$(get_main_sha "$FRONTEND_REPO")
+
+          check_ci "$BACKEND_REPO" "$backend_sha"
+          check_ci "$FRONTEND_REPO" "$frontend_sha"
+
+          backend_tags=$(list_version_tags "$BACKEND_REPO")
+          frontend_tags=$(list_version_tags "$FRONTEND_REPO")
+          if [ "$backend_tags" != "$frontend_tags" ]; then
+            echo "frontend と backend のバージョンタグが一致しません。" >&2
+            echo "backend tags:" >&2
+            printf '%s\n' "$backend_tags" >&2
+            echo "frontend tags:" >&2
+            printf '%s\n' "$frontend_tags" >&2
+            exit 1
+          fi
+
+          latest_tag=$(printf '%s\n' "$backend_tags" | tail -n 1)
+          major=0
+          minor=0
+          patch=0
+          if [ -n "$latest_tag" ]; then
+            base="${latest_tag#v}"
+            IFS=. read -r major minor patch <<<"$base"
+          fi
+
+          case "$BUMP" in
+            major)
+              major=$((major + 1))
+              minor=0
+              patch=0
+              ;;
+            minor)
+              minor=$((minor + 1))
+              patch=0
+              ;;
+            patch)
+              patch=$((patch + 1))
+              ;;
+            *)
+              echo "不正な bump です: ${BUMP}" >&2
+              exit 1
+              ;;
+          esac
+
+          version="v${major}.${minor}.${patch}"
+
+          if gh api "repos/${BACKEND_REPO}/git/ref/tags/${version}" >/dev/null 2>&1; then
+            echo "backend に ${version} が既に存在します。" >&2
+            exit 1
+          fi
+          if gh api "repos/${FRONTEND_REPO}/git/ref/tags/${version}" >/dev/null 2>&1; then
+            echo "frontend に ${version} が既に存在します。" >&2
+            exit 1
+          fi
+
+          created_backend=false
+          created_frontend=false
+          cleanup_tags() {
+            if [ "$created_frontend" = true ]; then
+              gh api --method DELETE "repos/${FRONTEND_REPO}/git/refs/tags/${version}" >/dev/null 2>&1 || true
+            fi
+            if [ "$created_backend" = true ]; then
+              gh api --method DELETE "repos/${BACKEND_REPO}/git/refs/tags/${version}" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup_tags ERR
+
+          gh api --method POST "repos/${BACKEND_REPO}/git/refs" \
+            -f "ref=refs/tags/${version}" \
+            -f "sha=${backend_sha}" >/dev/null
+          created_backend=true
+
+          gh api --method POST "repos/${FRONTEND_REPO}/git/refs" \
+            -f "ref=refs/tags/${version}" \
+            -f "sha=${frontend_sha}" >/dev/null
+          created_frontend=true
+
+          trap - ERR
+
+          release_body=$(printf 'frontend: %s\nbackend: %s\n\n同じバージョンタグを frontend と backend の main に作成しました。\n' "$frontend_sha" "$backend_sha")
+          create_release() {
+            local repo="$1"
+            gh api --method POST "repos/${repo}/releases" \
+              -f "tag_name=${version}" \
+              -f "name=${version}" \
+              -f "body=${release_body}" \
+              -F "draft=false" \
+              -F "prerelease=false" >/dev/null
+          }
+
+          create_release "$BACKEND_REPO"
+          create_release "$FRONTEND_REPO"
+
+          {
+            echo "## ${version}"
+            echo ""
+            echo "- backend: ${backend_sha}"
+            echo "- frontend: ${frontend_sha}"
+          } >> "$GITHUB_STEP_SUMMARY"
