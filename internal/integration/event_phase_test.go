@@ -162,6 +162,82 @@ func TestEventListPhasesAndPendingFinalizeCount(t *testing.T) {
 	}
 }
 
+func TestEventListParticipatingExcludesDeclined(t *testing.T) {
+	db := testDB(t)
+	resetDB(t, db)
+	creator := seedUser(t, db, "participating-creator")
+	member := seedUser(t, db, "participating-member")
+	repo := repository.NewEventRepo(db)
+	now := time.Now()
+	past := now.Add(-time.Hour)
+	future := now.Add(2 * time.Hour)
+	deadlinePast := now.Add(-time.Hour)
+	deadlineFuture := now.Add(time.Hour)
+
+	attendingEvent := insertPhaseEvent(t, db, creator, "participating-attending", model.EventStatusActive, model.EventScheduleModeNormal, &future, &deadlineFuture, nil, false)
+	pendingEvent := insertPhaseEvent(t, db, creator, "participating-pending", model.EventStatusActive, model.EventScheduleModeNormal, &future, &deadlineFuture, nil, false)
+	declinedEvent := insertPhaseEvent(t, db, creator, "participating-declined", model.EventStatusActive, model.EventScheduleModeNormal, &future, &deadlineFuture, nil, false)
+	noResponseEvent := insertPhaseEvent(t, db, creator, "participating-no-response", model.EventStatusActive, model.EventScheduleModeNormal, &future, &deadlineFuture, nil, false)
+	declinedLinkOnly := insertPhaseEvent(t, db, creator, "participating-declined-link-only", model.EventStatusActive, model.EventScheduleModeNormal, &future, &deadlineFuture, nil, true)
+	declinedPast := insertPhaseEvent(t, db, creator, "participating-declined-past", model.EventStatusActive, model.EventScheduleModeNormal, &past, &deadlinePast, nil, false)
+	declinedCancelled := insertPhaseEvent(t, db, creator, "participating-declined-cancelled", model.EventStatusCancelled, model.EventScheduleModeNormal, &future, &deadlineFuture, nil, false)
+
+	insertPhaseParticipantWithStatus(t, db, attendingEvent, member, model.ParticipantStatusAttending)
+	insertPhaseParticipantWithStatus(t, db, pendingEvent, member, model.ParticipantStatusPending)
+	insertPhaseParticipantWithStatus(t, db, declinedEvent, member, model.ParticipantStatusDeclined)
+	insertPhaseParticipantWithStatus(t, db, declinedLinkOnly, member, model.ParticipantStatusDeclined)
+	insertPhaseParticipantWithStatus(t, db, declinedPast, member, model.ParticipantStatusDeclined)
+	insertPhaseParticipantWithStatus(t, db, declinedCancelled, member, model.ParticipantStatusDeclined)
+
+	events, total, err := repo.List("", "upcoming", member, true, 1, 100)
+	if err != nil {
+		t.Fatalf("List participating upcoming: %v", err)
+	}
+	if total != 2 {
+		t.Errorf("participating upcoming total = %d, want 2", total)
+	}
+	assertIDSet(t, "participating upcoming", eventIDSet(events), attendingEvent, pendingEvent)
+
+	pagedEvents, pagedTotal, err := repo.List("", "upcoming", member, true, 1, 1)
+	if err != nil {
+		t.Fatalf("List participating upcoming paged: %v", err)
+	}
+	if pagedTotal != 2 {
+		t.Errorf("participating upcoming paged total = %d, want 2", pagedTotal)
+	}
+	if len(pagedEvents) != 1 {
+		t.Errorf("participating upcoming paged len = %d, want 1", len(pagedEvents))
+	}
+
+	allEvents, allTotal, err := repo.List("", "upcoming", member, false, 1, 100)
+	if err != nil {
+		t.Fatalf("List non-participating upcoming: %v", err)
+	}
+	if allTotal != 4 {
+		t.Errorf("non-participating upcoming total = %d, want 4", allTotal)
+	}
+	assertIDSet(t, "non-participating upcoming", eventIDSet(allEvents), attendingEvent, pendingEvent, declinedEvent, noResponseEvent)
+
+	svc := newService(t, db)
+	page, err := svc.List("", "upcoming", member, false, 1, 100)
+	if err != nil {
+		t.Fatalf("service List non-participating upcoming: %v", err)
+	}
+	foundDeclined := false
+	for _, event := range page.Events {
+		if event.ID != declinedEvent {
+			continue
+		}
+		foundDeclined = true
+		if event.CurrentUserStatus == nil || *event.CurrentUserStatus != model.ParticipantStatusDeclined {
+			t.Errorf("declined event current_user_status = %v, want %q", event.CurrentUserStatus, model.ParticipantStatusDeclined)
+		}
+	}
+	if !foundDeclined {
+		t.Errorf("non-participating upcoming missing declined event %s", declinedEvent)
+	}
+}
+
 func TestBackfillPrematureCompletedEventsOnce(t *testing.T) {
 	db := testDB(t)
 	resetDB(t, db)
