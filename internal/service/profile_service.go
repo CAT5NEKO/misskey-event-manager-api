@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	maxProfileBioLength = 200
-	profileEventLimit   = 50
+	maxProfileBioLength  = 200
+	profileEventPageSize = 10
+	maxProfileEventPage  = 1000
 )
 
 var ErrProfileNotFound = errors.New("profile not found")
@@ -78,7 +79,17 @@ func buildMisskeyProfileURL(host, username string) (string, error) {
 	return parsed.String(), nil
 }
 
-func (s *ProfileService) GetProfile(targetID uuid.UUID) (*model.UserProfile, error) {
+func normalizeProfileEventPage(page int) int {
+	if page < 1 {
+		return 1
+	}
+	if page > maxProfileEventPage {
+		return maxProfileEventPage
+	}
+	return page
+}
+
+func (s *ProfileService) GetProfile(targetID uuid.UUID, upcomingPage, pastPage int) (*model.UserProfile, error) {
 	user, err := s.userRepo.FindByID(targetID)
 	if err != nil {
 		return nil, err
@@ -90,14 +101,36 @@ func (s *ProfileService) GetProfile(targetID uuid.UUID) (*model.UserProfile, err
 	if err != nil {
 		return nil, ErrProfileNotFound
 	}
-	upcoming, upcomingHasMore, err := s.eventRepo.ListProfileEvents(targetID, false, profileEventLimit)
+	upcomingPage = normalizeProfileEventPage(upcomingPage)
+	pastPage = normalizeProfileEventPage(pastPage)
+	upcomingTotal, err := s.eventRepo.CountProfileEvents(targetID, false)
+	if err != nil {
+		return nil, err
+	}
+	upcoming, err := s.eventRepo.ListProfileEvents(
+		targetID,
+		false,
+		profileEventPageSize,
+		(upcomingPage-1)*profileEventPageSize,
+	)
 	if err != nil {
 		return nil, err
 	}
 	past := []model.ProfileEvent{}
-	pastHasMore := false
-	if !user.HidePastEvents {
-		past, pastHasMore, err = s.eventRepo.ListProfileEvents(targetID, true, profileEventLimit)
+	pastTotal := 0
+	if user.HidePastEvents {
+		pastPage = 1
+	} else {
+		pastTotal, err = s.eventRepo.CountProfileEvents(targetID, true)
+		if err != nil {
+			return nil, err
+		}
+		past, err = s.eventRepo.ListProfileEvents(
+			targetID,
+			true,
+			profileEventPageSize,
+			(pastPage-1)*profileEventPageSize,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -112,7 +145,10 @@ func (s *ProfileService) GetProfile(targetID uuid.UUID) (*model.UserProfile, err
 		MisskeyProfileURL: profileURL,
 		UpcomingEvents:    upcoming,
 		PastEvents:        past,
-		UpcomingHasMore:   upcomingHasMore,
-		PastHasMore:       pastHasMore,
+		UpcomingTotal:     upcomingTotal,
+		PastTotal:         pastTotal,
+		UpcomingPage:      upcomingPage,
+		PastPage:          pastPage,
+		PageSize:          profileEventPageSize,
 	}, nil
 }

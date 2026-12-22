@@ -36,6 +36,9 @@ type UserProfile struct {
 	MisskeyProfileURL string         `json:"misskey_profile_url"`
 	UpcomingEvents    []ProfileEvent `json:"upcoming_events"`
 	PastEvents        []ProfileEvent `json:"past_events"`
-	UpcomingHasMore   bool           `json:"upcoming_has_more"`
-	PastHasMore       bool           `json:"past_has_more"`
+	UpcomingTotal     int            `json:"upcoming_total"`
+	PastTotal         int            `json:"past_total"`
+	UpcomingPage      int            `json:"upcoming_page"`
+	PastPage          int            `json:"past_page"`
+	PageSize          int            `json:"page_size"`
 }
