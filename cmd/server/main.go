@@ -123,6 +123,7 @@ func main() {
 	r.Use(chimw.RequestID)
 	r.Use(middleware.Recovery)
 	r.Use(middleware.Logger)
+	r.Use(middleware.SecurityHeaders)
 
 	allowedOrigins := cfg.AllowedOrigins
 	if cfg.IsDev() {
