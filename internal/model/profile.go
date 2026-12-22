@@ -38,7 +38,11 @@ type UserProfile struct {
 	PastEvents        []ProfileEvent `json:"past_events"`
 	UpcomingTotal     int            `json:"upcoming_total"`
 	PastTotal         int            `json:"past_total"`
-	UpcomingPage      int            `json:"upcoming_page"`
-	PastPage          int            `json:"past_page"`
 	PageSize          int            `json:"page_size"`
+}
+
+type ProfileEventPage struct {
+	Events  []ProfileEvent `json:"events"`
+	Total   int            `json:"total"`
+	HasMore bool           `json:"has_more"`
 }

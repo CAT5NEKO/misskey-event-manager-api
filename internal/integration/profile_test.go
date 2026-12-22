@@ -125,6 +125,7 @@ func newProfileTestEnv(t *testing.T, db *sql.DB) *profileTestEnv {
 		r.Get("/api/auth/me/profile", authHandler.GetProfileSettings)
 		r.Put("/api/auth/me/profile", authHandler.UpdateProfile)
 		r.Get("/api/users/{id}/profile", profileHandler.Get)
+		r.Get("/api/users/{id}/profile/events", profileHandler.GetEvents)
 	})
 	return &profileTestEnv{
 		router: router, userRepo: userRepo, eventRepo: eventRepo,
@@ -354,8 +355,8 @@ func TestProfileEventsVisibilityAndFields(t *testing.T) {
 	if profile.UpcomingTotal != 6 || profile.PastTotal != 4 {
 		t.Errorf("unexpected totals: %+v", profile)
 	}
-	if profile.UpcomingPage != 1 || profile.PastPage != 1 || profile.PageSize != 10 {
-		t.Errorf("unexpected paging: %+v", profile)
+	if profile.PageSize != 50 {
+		t.Errorf("unexpected page size: %+v", profile)
 	}
 
 	var raw map[string]json.RawMessage
@@ -379,7 +380,7 @@ func TestProfileEventsVisibilityAndFields(t *testing.T) {
 	if err := json.Unmarshal(hiddenRec.Body.Bytes(), &hiddenProfile); err != nil {
 		t.Fatalf("decode hidden profile: %v", err)
 	}
-	if len(hiddenProfile.PastEvents) != 0 || hiddenProfile.PastTotal != 0 || hiddenProfile.PastPage != 1 {
+	if len(hiddenProfile.PastEvents) != 0 || hiddenProfile.PastTotal != 0 {
 		t.Errorf("past events leaked when hidden: %+v", hiddenProfile)
 	}
 	assertProfileEventIDSet(t, "hidden upcoming", hiddenProfile.UpcomingEvents,
@@ -452,7 +453,7 @@ func TestProfileEndpointAccessControlAndErrors(t *testing.T) {
 	}
 }
 
-func TestProfileEventPagination(t *testing.T) {
+func TestProfileEventLoadMore(t *testing.T) {
 	db := testDB(t)
 	resetDB(t, db)
 	env := newProfileTestEnv(t, db)
@@ -468,7 +469,7 @@ func TestProfileEventPagination(t *testing.T) {
 		})
 	}
 	pastBase := time.Now().Add(-72 * time.Hour)
-	for i := 0; i < 12; i++ {
+	for i := 0; i < 55; i++ {
 		insertProfileEvent(t, db, profileEventSeed{
 			creator:   target,
 			title:     "past-" + string(rune('A'+i%26)),
@@ -476,79 +477,103 @@ func TestProfileEventPagination(t *testing.T) {
 			eventDate: timePtr(pastBase.Add(time.Duration(i) * time.Hour)),
 		})
 	}
-	first, err := env.profileSvc.GetProfile(target, 1, 1)
+	first, err := env.profileSvc.GetProfile(target)
 	if err != nil {
-		t.Fatalf("get profile page 1: %v", err)
+		t.Fatalf("get profile: %v", err)
 	}
-	if len(first.UpcomingEvents) != 10 || first.UpcomingTotal != 51 || first.UpcomingPage != 1 {
-		t.Errorf("upcoming page 1: len=%d total=%d page=%d", len(first.UpcomingEvents), first.UpcomingTotal, first.UpcomingPage)
+	if len(first.UpcomingEvents) != 50 || first.UpcomingTotal != 51 {
+		t.Errorf("initial upcoming len=%d total=%d", len(first.UpcomingEvents), first.UpcomingTotal)
 	}
-	if len(first.PastEvents) != 10 || first.PastTotal != 12 || first.PastPage != 1 {
-		t.Errorf("past page 1: len=%d total=%d page=%d", len(first.PastEvents), first.PastTotal, first.PastPage)
+	if len(first.PastEvents) != 50 || first.PastTotal != 55 {
+		t.Errorf("initial past len=%d total=%d", len(first.PastEvents), first.PastTotal)
 	}
-	if first.PageSize != 10 {
+	if first.PageSize != 50 {
 		t.Errorf("page size = %d", first.PageSize)
 	}
-	second, err := env.profileSvc.GetProfile(target, 2, 2)
+	moreUpcoming, err := env.profileSvc.GetProfileEvents(target, "upcoming", 50)
 	if err != nil {
-		t.Fatalf("get profile page 2: %v", err)
+		t.Fatalf("load more upcoming: %v", err)
 	}
-	if len(second.UpcomingEvents) != 10 || second.UpcomingPage != 2 || len(second.PastEvents) != 2 || second.PastPage != 2 {
-		t.Errorf("page 2: upcoming=%d past=%d", len(second.UpcomingEvents), len(second.PastEvents))
+	if len(moreUpcoming.Events) != 1 || moreUpcoming.Total != 51 || moreUpcoming.HasMore {
+		t.Errorf("more upcoming = %+v", moreUpcoming)
 	}
 	firstSet := profileEventIDSet(first.UpcomingEvents)
-	for _, event := range second.UpcomingEvents {
+	for _, event := range moreUpcoming.Events {
 		if firstSet[event.ID] {
-			t.Errorf("page 2 duplicated page 1 event %s", event.ID)
+			t.Errorf("load more duplicated first batch event %s", event.ID)
 		}
 	}
-	last, err := env.profileSvc.GetProfile(target, 6, 1)
+	morePast, err := env.profileSvc.GetProfileEvents(target, "past", 50)
 	if err != nil {
-		t.Fatalf("get profile last page: %v", err)
+		t.Fatalf("load more past: %v", err)
 	}
-	if len(last.UpcomingEvents) != 1 || last.UpcomingTotal != 51 {
-		t.Errorf("last page upcoming len=%d total=%d", len(last.UpcomingEvents), last.UpcomingTotal)
+	if len(morePast.Events) != 5 || morePast.Total != 55 || morePast.HasMore {
+		t.Errorf("more past = %+v", morePast)
 	}
-	clamped, err := env.profileSvc.GetProfile(target, 5000, 0)
+	pastFirstSet := profileEventIDSet(first.PastEvents)
+	for _, event := range morePast.Events {
+		if pastFirstSet[event.ID] {
+			t.Errorf("load more past duplicated first batch event %s", event.ID)
+		}
+	}
+	firstPage, err := env.profileSvc.GetProfileEvents(target, "past", 0)
 	if err != nil {
-		t.Fatalf("get profile clamped: %v", err)
+		t.Fatalf("load more past first page: %v", err)
 	}
-	if clamped.UpcomingPage != 1000 || clamped.PastPage != 1 || len(clamped.UpcomingEvents) != 0 {
-		t.Errorf("clamped page = %+v", clamped)
+	if len(firstPage.Events) != 50 || firstPage.Total != 55 || !firstPage.HasMore {
+		t.Errorf("first past page = len %d total %d has_more %v", len(firstPage.Events), firstPage.Total, firstPage.HasMore)
+	}
+	empty, err := env.profileSvc.GetProfileEvents(target, "upcoming", 500)
+	if err != nil {
+		t.Fatalf("load more empty: %v", err)
+	}
+	if len(empty.Events) != 0 || empty.Total != 51 || empty.HasMore {
+		t.Errorf("empty page = %+v", empty)
+	}
+	if _, err := env.profileSvc.GetProfileEvents(target, "invalid", 0); err == nil {
+		t.Error("invalid type should fail")
 	}
 
 	viewerToken := env.tokenFor(t, viewer)
-	rec := env.request(t, http.MethodGet, "/api/users/"+target.String()+"/profile?upcoming_page=2&past_page=2", "", viewerToken)
+	rec := env.request(t, http.MethodGet, "/api/users/"+target.String()+"/profile/events?type=upcoming&offset=50", "", viewerToken)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("profile endpoint status = %d", rec.Code)
+		t.Fatalf("events endpoint status = %d body=%s", rec.Code, rec.Body.String())
 	}
-	var viaHTTP model.UserProfile
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("events cache header = %q", rec.Header().Get("Cache-Control"))
+	}
+	var viaHTTP model.ProfileEventPage
 	if err := json.Unmarshal(rec.Body.Bytes(), &viaHTTP); err != nil {
-		t.Fatalf("decode profile: %v", err)
+		t.Fatalf("decode events page: %v", err)
 	}
-	if viaHTTP.UpcomingPage != 2 || viaHTTP.PastPage != 2 || len(viaHTTP.UpcomingEvents) != 10 || len(viaHTTP.PastEvents) != 2 {
-		t.Errorf("http page 2 = %+v", viaHTTP)
+	if len(viaHTTP.Events) != 1 || viaHTTP.Total != 51 || viaHTTP.HasMore {
+		t.Errorf("http events page = %+v", viaHTTP)
 	}
-	invalidPage := env.request(t, http.MethodGet, "/api/users/"+target.String()+"/profile?upcoming_page=abc&past_page=0", "", viewerToken)
-	if invalidPage.Code != http.StatusOK {
-		t.Fatalf("invalid page status = %d", invalidPage.Code)
+	negativeOffset := env.request(t, http.MethodGet, "/api/users/"+target.String()+"/profile/events?type=upcoming&offset=-5", "", viewerToken)
+	if negativeOffset.Code != http.StatusOK {
+		t.Fatalf("negative offset status = %d", negativeOffset.Code)
 	}
-	var invalidProfile model.UserProfile
-	if err := json.Unmarshal(invalidPage.Body.Bytes(), &invalidProfile); err != nil {
-		t.Fatalf("decode invalid page profile: %v", err)
+	var negativePage model.ProfileEventPage
+	if err := json.Unmarshal(negativeOffset.Body.Bytes(), &negativePage); err != nil {
+		t.Fatalf("decode negative offset page: %v", err)
 	}
-	if invalidProfile.UpcomingPage != 1 || invalidProfile.PastPage != 1 {
-		t.Errorf("invalid pages = %d %d", invalidProfile.UpcomingPage, invalidProfile.PastPage)
+	if len(negativePage.Events) != 50 || negativePage.Total != 51 {
+		t.Errorf("negative offset page = len %d total %d", len(negativePage.Events), negativePage.Total)
 	}
-	hugePage := env.request(t, http.MethodGet, "/api/users/"+target.String()+"/profile?upcoming_page=5000", "", viewerToken)
-	if hugePage.Code != http.StatusOK {
-		t.Fatalf("huge page status = %d", hugePage.Code)
+	if rec := env.request(t, http.MethodGet, "/api/users/"+target.String()+"/profile/events?type=invalid", "", viewerToken); rec.Code != http.StatusBadRequest {
+		t.Errorf("invalid type status = %d", rec.Code)
 	}
-	var hugeProfile model.UserProfile
-	if err := json.Unmarshal(hugePage.Body.Bytes(), &hugeProfile); err != nil {
-		t.Fatalf("decode huge page profile: %v", err)
+	if rec := env.request(t, http.MethodGet, "/api/users/"+target.String()+"/profile/events?type=upcoming", "", ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("unauthenticated events status = %d", rec.Code)
 	}
-	if hugeProfile.UpcomingPage != 1000 || len(hugeProfile.UpcomingEvents) != 0 {
-		t.Errorf("huge page = %d len=%d", hugeProfile.UpcomingPage, len(hugeProfile.UpcomingEvents))
+	if _, err := db.Exec(`UPDATE users SET hide_past_events=true WHERE id=$1`, target); err != nil {
+		t.Fatalf("hide past: %v", err)
+	}
+	hidden, err := env.profileSvc.GetProfileEvents(target, "past", 0)
+	if err != nil {
+		t.Fatalf("hidden past events: %v", err)
+	}
+	if len(hidden.Events) != 0 || hidden.Total != 0 || hidden.HasMore {
+		t.Errorf("hidden past page = %+v", hidden)
 	}
 }

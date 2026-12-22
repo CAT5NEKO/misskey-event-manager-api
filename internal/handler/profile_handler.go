@@ -19,12 +19,12 @@ func NewProfileHandler(profileService *service.ProfileService) *ProfileHandler {
 	return &ProfileHandler{profileService: profileService}
 }
 
-func parseProfileEventPage(raw string) int {
-	page, err := strconv.Atoi(raw)
-	if err != nil || page < 1 {
-		return 1
+func parseProfileEventOffset(raw string) int {
+	offset, err := strconv.Atoi(raw)
+	if err != nil || offset < 0 {
+		return 0
 	}
-	return page
+	return offset
 }
 
 func (h *ProfileHandler) Get(w http.ResponseWriter, r *http.Request) {
@@ -33,9 +33,7 @@ func (h *ProfileHandler) Get(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "ユーザーIDが不正です")
 		return
 	}
-	upcomingPage := parseProfileEventPage(r.URL.Query().Get("upcoming_page"))
-	pastPage := parseProfileEventPage(r.URL.Query().Get("past_page"))
-	profile, err := h.profileService.GetProfile(targetID, upcomingPage, pastPage)
+	profile, err := h.profileService.GetProfile(targetID)
 	if err != nil {
 		if errors.Is(err, service.ErrProfileNotFound) {
 			respondError(w, http.StatusNotFound, "プロフィールが見つかりません")
@@ -47,4 +45,31 @@ func (h *ProfileHandler) Get(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 	respondJSON(w, http.StatusOK, profile)
+}
+
+func (h *ProfileHandler) GetEvents(w http.ResponseWriter, r *http.Request) {
+	targetID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		respondError(w, http.StatusBadRequest, "ユーザーIDが不正です")
+		return
+	}
+	eventType := r.URL.Query().Get("type")
+	offset := parseProfileEventOffset(r.URL.Query().Get("offset"))
+	page, err := h.profileService.GetProfileEvents(targetID, eventType, offset)
+	if err != nil {
+		if errors.Is(err, service.ErrProfileNotFound) {
+			respondError(w, http.StatusNotFound, "プロフィールが見つかりません")
+			return
+		}
+		var ve *service.ValidationError
+		if errors.As(err, &ve) {
+			respondError(w, http.StatusBadRequest, ve.Error())
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "予定の取得に失敗しました")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	respondJSON(w, http.StatusOK, page)
 }

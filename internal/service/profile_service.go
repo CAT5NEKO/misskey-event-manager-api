@@ -16,8 +16,7 @@ import (
 
 const (
 	maxProfileBioLength  = 200
-	profileEventPageSize = 10
-	maxProfileEventPage  = 1000
+	profileEventPageSize = 50
 )
 
 var ErrProfileNotFound = errors.New("profile not found")
@@ -79,17 +78,7 @@ func buildMisskeyProfileURL(host, username string) (string, error) {
 	return parsed.String(), nil
 }
 
-func normalizeProfileEventPage(page int) int {
-	if page < 1 {
-		return 1
-	}
-	if page > maxProfileEventPage {
-		return maxProfileEventPage
-	}
-	return page
-}
-
-func (s *ProfileService) GetProfile(targetID uuid.UUID, upcomingPage, pastPage int) (*model.UserProfile, error) {
+func (s *ProfileService) visibleProfileUser(targetID uuid.UUID) (*model.User, error) {
 	user, err := s.userRepo.FindByID(targetID)
 	if err != nil {
 		return nil, err
@@ -97,40 +86,34 @@ func (s *ProfileService) GetProfile(targetID uuid.UUID, upcomingPage, pastPage i
 	if user == nil || !user.IsActive || !s.authService.IsHostAllowed(user.MisskeyHost) {
 		return nil, ErrProfileNotFound
 	}
+	return user, nil
+}
+
+func (s *ProfileService) GetProfile(targetID uuid.UUID) (*model.UserProfile, error) {
+	user, err := s.visibleProfileUser(targetID)
+	if err != nil {
+		return nil, err
+	}
 	profileURL, err := buildMisskeyProfileURL(user.MisskeyHost, user.MisskeyUsername)
 	if err != nil {
 		return nil, ErrProfileNotFound
 	}
-	upcomingPage = normalizeProfileEventPage(upcomingPage)
-	pastPage = normalizeProfileEventPage(pastPage)
 	upcomingTotal, err := s.eventRepo.CountProfileEvents(targetID, false)
 	if err != nil {
 		return nil, err
 	}
-	upcoming, err := s.eventRepo.ListProfileEvents(
-		targetID,
-		false,
-		profileEventPageSize,
-		(upcomingPage-1)*profileEventPageSize,
-	)
+	upcoming, err := s.eventRepo.ListProfileEvents(targetID, false, profileEventPageSize, 0)
 	if err != nil {
 		return nil, err
 	}
 	past := []model.ProfileEvent{}
 	pastTotal := 0
-	if user.HidePastEvents {
-		pastPage = 1
-	} else {
+	if !user.HidePastEvents {
 		pastTotal, err = s.eventRepo.CountProfileEvents(targetID, true)
 		if err != nil {
 			return nil, err
 		}
-		past, err = s.eventRepo.ListProfileEvents(
-			targetID,
-			true,
-			profileEventPageSize,
-			(pastPage-1)*profileEventPageSize,
-		)
+		past, err = s.eventRepo.ListProfileEvents(targetID, true, profileEventPageSize, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -147,8 +130,36 @@ func (s *ProfileService) GetProfile(targetID uuid.UUID, upcomingPage, pastPage i
 		PastEvents:        past,
 		UpcomingTotal:     upcomingTotal,
 		PastTotal:         pastTotal,
-		UpcomingPage:      upcomingPage,
-		PastPage:          pastPage,
 		PageSize:          profileEventPageSize,
+	}, nil
+}
+
+func (s *ProfileService) GetProfileEvents(targetID uuid.UUID, eventType string, offset int) (*model.ProfileEventPage, error) {
+	if eventType != "upcoming" && eventType != "past" {
+		return nil, &ValidationError{Message: "予定の種別が不正です"}
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	user, err := s.visibleProfileUser(targetID)
+	if err != nil {
+		return nil, err
+	}
+	if eventType == "past" && user.HidePastEvents {
+		return &model.ProfileEventPage{Events: []model.ProfileEvent{}, Total: 0, HasMore: false}, nil
+	}
+	past := eventType == "past"
+	total, err := s.eventRepo.CountProfileEvents(targetID, past)
+	if err != nil {
+		return nil, err
+	}
+	events, err := s.eventRepo.ListProfileEvents(targetID, past, profileEventPageSize, offset)
+	if err != nil {
+		return nil, err
+	}
+	return &model.ProfileEventPage{
+		Events:  events,
+		Total:   total,
+		HasMore: offset+len(events) < total,
 	}, nil
 }

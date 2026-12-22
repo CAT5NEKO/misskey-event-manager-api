@@ -197,6 +197,7 @@ func main() {
 			})
 
 			r.Get("/users/{id}/profile", profileHandler.Get)
+			r.Get("/users/{id}/profile/events", profileHandler.GetEvents)
 			r.Get("/events/{id}/image", eventHandler.GetEventImage)
 			r.With(middleware.BodyLimit(image.MaxInputBytes)).Post("/events/{id}/image", eventHandler.UploadImage)
 			r.Delete("/events/{id}/image", eventHandler.DeleteImage)
