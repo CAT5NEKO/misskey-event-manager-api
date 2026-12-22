@@ -325,6 +325,70 @@ func (r *EventRepo) List(filterStatus, filter string, userID uuid.UUID, particip
 	return events, total, nil
 }
 
+type profileEventRow struct {
+	ID           uuid.UUID  `db:"id"`
+	Title        string     `db:"title"`
+	EventDate    *time.Time `db:"event_date"`
+	Deadline     *time.Time `db:"deadline"`
+	Status       string     `db:"status"`
+	ScheduleMode string     `db:"schedule_mode"`
+	FinalizedAt  *time.Time `db:"finalized_at"`
+}
+
+func (r profileEventRow) toModel() model.ProfileEvent {
+	return model.ProfileEvent{
+		ID:           r.ID,
+		Title:        r.Title,
+		EventDate:    r.EventDate,
+		Deadline:     r.Deadline,
+		Status:       r.Status,
+		ScheduleMode: r.ScheduleMode,
+		FinalizedAt:  r.FinalizedAt,
+	}
+}
+
+func (r *EventRepo) ListProfileEvents(userID uuid.UUID, past bool, limit int) ([]model.ProfileEvent, bool, error) {
+	membership := `(e.creator_id = :user_id OR EXISTS (
+		SELECT 1 FROM event_participants ep
+		WHERE ep.event_id = e.id AND ep.user_id = :user_id AND ep.status = 'attending'
+	))`
+	condition := "e.status = 'active' AND (" + eventEffectiveExpiryAliased + " IS NULL OR " + eventEffectiveExpiryAliased + " > NOW())"
+	order := "COALESCE(" + eventEffectiveExpiryAliased + ", e.deadline, e.created_at) ASC NULLS LAST, e.id ASC"
+	if past {
+		condition = "(e.status IN ('completed', 'cancelled') OR (e.status = 'active' AND " + eventEffectiveExpiryAliased + " IS NOT NULL AND " + eventEffectiveExpiryAliased + " <= NOW()))"
+		order = "COALESCE(" + eventEffectiveExpiryAliased + ", e.updated_at, e.created_at) DESC NULLS LAST, e.id DESC"
+	}
+	rows, err := namedQueryx(r.db,
+		`SELECT e.id, e.title, e.event_date, e.deadline, e.status, e.schedule_mode, e.finalized_at
+		FROM events e
+		WHERE e.link_only = FALSE AND `+membership+` AND `+condition+`
+		ORDER BY `+order+`
+		LIMIT :limit`,
+		map[string]interface{}{"user_id": userID, "limit": limit + 1},
+	)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+
+	events := make([]model.ProfileEvent, 0)
+	for rows.Next() {
+		var row profileEventRow
+		if err := rows.StructScan(&row); err != nil {
+			return nil, false, err
+		}
+		events = append(events, row.toModel())
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	hasMore := len(events) > limit
+	if hasMore {
+		events = events[:limit]
+	}
+	return events, hasMore, nil
+}
+
 func (r *EventRepo) ListAll(page, limit int) ([]model.Event, int, error) {
 	var total int
 	err := namedQueryRow(r.db, `SELECT COUNT(*) FROM events`, map[string]interface{}{}, &total)

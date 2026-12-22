@@ -28,6 +28,8 @@ type userRow struct {
 	IsAdmin          bool       `db:"is_admin"`
 	IsActive         bool       `db:"is_active"`
 	NotifyOnEventDay bool       `db:"notify_on_event_day"`
+	Bio              string     `db:"bio"`
+	HidePastEvents   bool       `db:"hide_past_events"`
 	LastLoginAt      *time.Time `db:"last_login_at"`
 	CreatedAt        time.Time  `db:"created_at"`
 	UpdatedAt        time.Time  `db:"updated_at"`
@@ -45,6 +47,8 @@ func (r userRow) toModel() model.User {
 		IsAdmin:          r.IsAdmin,
 		IsActive:         r.IsActive,
 		NotifyOnEventDay: r.NotifyOnEventDay,
+		Bio:              r.Bio,
+		HidePastEvents:   r.HidePastEvents,
 		LastLoginAt:      r.LastLoginAt,
 		CreatedAt:        r.CreatedAt,
 		UpdatedAt:        r.UpdatedAt,
@@ -77,7 +81,7 @@ func (r *UserRepo) Create(user *model.User) error {
 func (r *UserRepo) FindByMisskeyID(misskeyUserID, misskeyHost string) (*model.User, error) {
 	var row userRow
 	err := namedGet(r.db, &row,
-		`SELECT id, misskey_user_id, misskey_username, misskey_host, misskey_token, name, avatar_url, is_admin, is_active, notify_on_event_day, last_login_at, created_at, updated_at
+		`SELECT id, misskey_user_id, misskey_username, misskey_host, misskey_token, name, avatar_url, is_admin, is_active, notify_on_event_day, bio, hide_past_events, last_login_at, created_at, updated_at
 		FROM users WHERE misskey_user_id = :misskey_user_id AND misskey_host = :misskey_host`,
 		map[string]interface{}{"misskey_user_id": misskeyUserID, "misskey_host": misskeyHost},
 	)
@@ -94,7 +98,7 @@ func (r *UserRepo) FindByMisskeyID(misskeyUserID, misskeyHost string) (*model.Us
 func (r *UserRepo) FindByID(id uuid.UUID) (*model.User, error) {
 	var row userRow
 	err := namedGet(r.db, &row,
-		`SELECT id, misskey_user_id, misskey_username, misskey_host, misskey_token, name, avatar_url, is_admin, is_active, notify_on_event_day, last_login_at, created_at, updated_at
+		`SELECT id, misskey_user_id, misskey_username, misskey_host, misskey_token, name, avatar_url, is_admin, is_active, notify_on_event_day, bio, hide_past_events, last_login_at, created_at, updated_at
 		FROM users WHERE id = :id`,
 		map[string]interface{}{"id": id},
 	)
@@ -129,6 +133,14 @@ func (r *UserRepo) UpdateNotifyOnEventDay(userID uuid.UUID, enabled bool) error 
 	_, err := namedExec(r.db,
 		`UPDATE users SET notify_on_event_day = :notify_on_event_day, updated_at = NOW() WHERE id = :id`,
 		map[string]interface{}{"notify_on_event_day": enabled, "id": userID},
+	)
+	return err
+}
+
+func (r *UserRepo) UpdateProfile(userID uuid.UUID, bio string, hidePastEvents bool) error {
+	_, err := namedExec(r.db,
+		`UPDATE users SET bio = :bio, hide_past_events = :hide_past_events, updated_at = NOW() WHERE id = :id`,
+		map[string]interface{}{"bio": bio, "hide_past_events": hidePastEvents, "id": userID},
 	)
 	return err
 }
@@ -179,7 +191,7 @@ func (r *UserRepo) List(page, limit int, search string) ([]model.User, int, erro
 	}
 
 	rows, err := namedQueryx(r.db,
-		`SELECT id, misskey_user_id, misskey_username, misskey_host, misskey_token, name, avatar_url, is_admin, is_active, notify_on_event_day, last_login_at, created_at, updated_at
+		`SELECT id, misskey_user_id, misskey_username, misskey_host, misskey_token, name, avatar_url, is_admin, is_active, notify_on_event_day, bio, hide_past_events, last_login_at, created_at, updated_at
 		FROM users WHERE misskey_username ILIKE :search ESCAPE '\' OR name ILIKE :search ESCAPE '\' OR misskey_host ILIKE :search ESCAPE '\'
 		ORDER BY created_at DESC LIMIT :limit OFFSET :offset`,
 		args,

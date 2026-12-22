@@ -302,6 +302,39 @@ func (s *AuthService) UpdateNotificationSettings(userID uuid.UUID, notifyOnEvent
 	return user, nil
 }
 
+func (s *AuthService) GetProfileSettings(userID uuid.UUID) (*model.ProfileSettings, error) {
+	user, err := s.userRepo.FindByID(userID)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, fmt.Errorf("ユーザーが見つかりません")
+	}
+	return &model.ProfileSettings{Bio: user.Bio, HidePastEvents: user.HidePastEvents}, nil
+}
+
+func (s *AuthService) UpdateProfile(userID uuid.UUID, bio string, hidePastEvents bool, ipAddress, userAgent string) (*model.ProfileSettings, error) {
+	normalizedBio, err := normalizeProfileBio(bio)
+	if err != nil {
+		return nil, err
+	}
+	user, err := s.userRepo.FindByID(userID)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, fmt.Errorf("ユーザーが見つかりません")
+	}
+	if err := s.userRepo.UpdateProfile(userID, normalizedBio, hidePastEvents); err != nil {
+		return nil, err
+	}
+	s.logAudit(userID, "user.profile.update", "user", &userID, ipAddress, userAgent, map[string]interface{}{
+		"bio_changed":      user.Bio != normalizedBio,
+		"hide_past_events": hidePastEvents,
+	})
+	return &model.ProfileSettings{Bio: normalizedBio, HidePastEvents: hidePastEvents}, nil
+}
+
 func (s *AuthService) GetUser(userID uuid.UUID) (*model.User, error) {
 	user, err := s.userRepo.FindByID(userID)
 	if err != nil {

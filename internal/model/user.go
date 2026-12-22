@@ -17,6 +17,8 @@ type User struct {
 	IsAdmin          bool       `json:"is_admin"`
 	IsActive         bool       `json:"is_active"`
 	NotifyOnEventDay bool       `json:"notify_on_event_day"`
+	Bio              string     `json:"-"`
+	HidePastEvents   bool       `json:"-"`
 	LastLoginAt      *time.Time `json:"last_login_at"`
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        time.Time  `json:"updated_at"`
