@@ -97,6 +97,46 @@ func (h *AuthHandler) Me(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, user)
 }
 
+func (h *AuthHandler) GetProfileSettings(w http.ResponseWriter, r *http.Request) {
+	userID, err := middleware.GetUserID(r)
+	if err != nil {
+		respondError(w, http.StatusUnauthorized, "認証が必要です")
+		return
+	}
+	settings, err := h.authService.GetProfileSettings(userID)
+	if err != nil {
+		respondError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	respondJSON(w, http.StatusOK, settings)
+}
+
+func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
+	userID, err := middleware.GetUserID(r)
+	if err != nil {
+		respondError(w, http.StatusUnauthorized, "認証が必要です")
+		return
+	}
+	var input model.UpdateProfileInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Bio == nil || input.HidePastEvents == nil {
+		respondError(w, http.StatusBadRequest, "リクエスト形式が不正です")
+		return
+	}
+	ipAddress := middleware.GetIPAddress(r)
+	userAgent := r.UserAgent()
+	settings, err := h.authService.UpdateProfile(userID, *input.Bio, *input.HidePastEvents, ipAddress, userAgent)
+	if err != nil {
+		var ve *service.ValidationError
+		if errors.As(err, &ve) {
+			respondError(w, http.StatusBadRequest, ve.Error())
+			return
+		}
+		respondError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	respondJSON(w, http.StatusOK, settings)
+}
+
 func (h *AuthHandler) UpdateNotificationSettings(w http.ResponseWriter, r *http.Request) {
 	userID, err := middleware.GetUserID(r)
 	if err != nil {

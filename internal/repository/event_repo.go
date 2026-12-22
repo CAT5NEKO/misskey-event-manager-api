@@ -325,6 +325,84 @@ func (r *EventRepo) List(filterStatus, filter string, userID uuid.UUID, particip
 	return events, total, nil
 }
 
+type profileEventRow struct {
+	ID           uuid.UUID  `db:"id"`
+	Title        string     `db:"title"`
+	EventDate    *time.Time `db:"event_date"`
+	Deadline     *time.Time `db:"deadline"`
+	Status       string     `db:"status"`
+	ScheduleMode string     `db:"schedule_mode"`
+	FinalizedAt  *time.Time `db:"finalized_at"`
+}
+
+func (r profileEventRow) toModel() model.ProfileEvent {
+	return model.ProfileEvent{
+		ID:           r.ID,
+		Title:        r.Title,
+		EventDate:    r.EventDate,
+		Deadline:     r.Deadline,
+		Status:       r.Status,
+		ScheduleMode: r.ScheduleMode,
+		FinalizedAt:  r.FinalizedAt,
+	}
+}
+
+func (r *EventRepo) profileEventFilter(userID uuid.UUID, past bool) (string, map[string]interface{}) {
+	membership := `(e.creator_id = :user_id OR EXISTS (
+		SELECT 1 FROM event_participants ep
+		WHERE ep.event_id = e.id AND ep.user_id = :user_id AND ep.status = 'attending'
+	))`
+	condition := "e.status = 'active' AND (" + eventEffectiveExpiryAliased + " IS NULL OR " + eventEffectiveExpiryAliased + " > NOW())"
+	if past {
+		condition = "(e.status IN ('completed', 'cancelled') OR (e.status = 'active' AND " + eventEffectiveExpiryAliased + " IS NOT NULL AND " + eventEffectiveExpiryAliased + " <= NOW()))"
+	}
+	return "e.link_only = FALSE AND " + membership + " AND " + condition, map[string]interface{}{"user_id": userID}
+}
+
+func (r *EventRepo) CountProfileEvents(userID uuid.UUID, past bool) (int, error) {
+	filter, args := r.profileEventFilter(userID, past)
+	var count int
+	if err := namedQueryRow(r.db, `SELECT COUNT(*) FROM events e WHERE `+filter, args, &count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (r *EventRepo) ListProfileEvents(userID uuid.UUID, past bool, limit, offset int) ([]model.ProfileEvent, error) {
+	filter, args := r.profileEventFilter(userID, past)
+	args["limit"] = limit
+	args["offset"] = offset
+	order := "COALESCE(" + eventEffectiveExpiryAliased + ", e.deadline, e.created_at) ASC NULLS LAST, e.id ASC"
+	if past {
+		order = "COALESCE(" + eventEffectiveExpiryAliased + ", e.updated_at, e.created_at) DESC NULLS LAST, e.id DESC"
+	}
+	rows, err := namedQueryx(r.db,
+		`SELECT e.id, e.title, e.event_date, e.deadline, e.status, e.schedule_mode, e.finalized_at
+		FROM events e
+		WHERE `+filter+`
+		ORDER BY `+order+`
+		LIMIT :limit OFFSET :offset`,
+		args,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	events := make([]model.ProfileEvent, 0)
+	for rows.Next() {
+		var row profileEventRow
+		if err := rows.StructScan(&row); err != nil {
+			return nil, err
+		}
+		events = append(events, row.toModel())
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
 func (r *EventRepo) ListAll(page, limit int) ([]model.Event, int, error) {
 	var total int
 	err := namedQueryRow(r.db, `SELECT COUNT(*) FROM events`, map[string]interface{}{}, &total)

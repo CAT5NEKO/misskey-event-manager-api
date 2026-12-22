@@ -82,12 +82,15 @@ func main() {
 		eventRepo, participantRepo, availabilityRepo, userRepo, auditRepo, settingRepo,
 	)
 
+	profileService := service.NewProfileService(userRepo, eventRepo, authService)
+
 	adminService := service.NewAdminService(
 		cfg, userRepo, eventRepo, instanceRepo, auditRepo, settingRepo, refreshTokenRepo,
 	)
 
 	authHandler := handler.NewAuthHandler(authService)
 	eventHandler := handler.NewEventHandler(eventService)
+	profileHandler := handler.NewProfileHandler(profileService)
 	adminHandler := handler.NewAdminHandler(adminService)
 
 	assetsFS, err := fs.Sub(static.FS, "frontend_dist")
@@ -120,6 +123,7 @@ func main() {
 	r.Use(chimw.RequestID)
 	r.Use(middleware.Recovery)
 	r.Use(middleware.Logger)
+	r.Use(middleware.SecurityHeaders)
 
 	allowedOrigins := cfg.AllowedOrigins
 	if cfg.IsDev() {
@@ -185,11 +189,15 @@ func main() {
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.BodyLimit(1 << 20))
 				r.Get("/auth/me", authHandler.Me)
+				r.Get("/auth/me/profile", authHandler.GetProfileSettings)
+				r.Put("/auth/me/profile", authHandler.UpdateProfile)
 				r.Put("/auth/me/settings", authHandler.UpdateNotificationSettings)
 				r.Post("/auth/revoke", authHandler.Revoke)
 				r.Delete("/auth/account", authHandler.DeleteAccount)
 			})
 
+			r.Get("/users/{id}/profile", profileHandler.Get)
+			r.Get("/users/{id}/profile/events", profileHandler.GetEvents)
 			r.Get("/events/{id}/image", eventHandler.GetEventImage)
 			r.With(middleware.BodyLimit(image.MaxInputBytes)).Post("/events/{id}/image", eventHandler.UploadImage)
 			r.Delete("/events/{id}/image", eventHandler.DeleteImage)
