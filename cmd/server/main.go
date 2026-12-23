@@ -103,6 +103,8 @@ func main() {
 			return web.EventOGPMeta{}, err
 		}
 		return web.EventOGPMeta{Title: title, HasImage: hasImage, UpdatedAt: updatedAt, Width: width, Height: height}, nil
+	}, func() string {
+		return service.ResolveAppName(settingRepo)
 	})
 	if err != nil {
 		log.Printf("warning: frontend not built (SPA serving disabled): %v", err)
@@ -146,16 +148,9 @@ func main() {
 
 	r.Route("/api", func(r chi.Router) {
 		r.Get("/app/name", func(w http.ResponseWriter, r *http.Request) {
-			setting, _ := settingRepo.Get("app.name")
-			name := "miSchedule"
-			if setting != nil && len(setting.Value) > 2 {
-				var n string
-				if err := json.Unmarshal(setting.Value, &n); err == nil && n != "" {
-					name = n
-				}
-			}
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(map[string]string{"name": name})
+			w.Header().Set("Cache-Control", "no-store")
+			json.NewEncoder(w).Encode(map[string]string{"name": service.ResolveAppName(settingRepo)})
 		})
 
 		r.Get("/app/config", func(w http.ResponseWriter, r *http.Request) {

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 )
@@ -22,6 +23,7 @@ var (
 	metaTitleRe   = regexp.MustCompile(`<title>.*?</title>`)
 	ogTitleRe     = regexp.MustCompile(`(<meta property="og:title" content=")[^"]*(")`)
 	ogDescRe      = regexp.MustCompile(`(<meta property="og:description" content=")[^"]*(")`)
+	ogSiteNameRe  = regexp.MustCompile(`(<meta property="og:site_name" content=")[^"]*(")`)
 	twitterCardRe = regexp.MustCompile(`(<meta name="twitter:card" content=")[^"]*(")`)
 )
 
@@ -64,18 +66,21 @@ type EventOGPMeta struct {
 
 type EventOGPGetter func(id uuid.UUID) (EventOGPMeta, error)
 
+type AppNameGetter func() string
+
 type SPA struct {
-	assets fs.FS
-	base   []byte
-	getOGP EventOGPGetter
+	assets     fs.FS
+	base       []byte
+	getOGP     EventOGPGetter
+	getAppName AppNameGetter
 }
 
-func NewSPA(assets fs.FS, getOGP EventOGPGetter) (*SPA, error) {
+func NewSPA(assets fs.FS, getOGP EventOGPGetter, getAppName AppNameGetter) (*SPA, error) {
 	base, err := fs.ReadFile(assets, "index.html")
 	if err != nil {
 		return nil, err
 	}
-	return &SPA{assets: assets, base: base, getOGP: getOGP}, nil
+	return &SPA{assets: assets, base: base, getOGP: getOGP, getAppName: getAppName}, nil
 }
 
 func (s *SPA) AssetsHandler() http.Handler {
@@ -117,16 +122,39 @@ func (s *SPA) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	w.Write(s.base)
+	w.Write([]byte(s.renderBase()))
 }
 
 func escapeReplacement(s string) string {
 	return strings.ReplaceAll(s, "$", "$$")
 }
 
+func (s *SPA) resolveAppName() string {
+	name := ""
+	if s.getAppName != nil {
+		name = strings.TrimSpace(s.getAppName())
+	}
+	if name == "" || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return SiteName
+	}
+	return name
+}
+
+func (s *SPA) renderBase() string {
+	appName := s.resolveAppName()
+	escapedName := escapeReplacement(html.EscapeString(appName))
+	escapedDescription := escapeReplacement(html.EscapeString(appName + "で予定を共有しよう"))
+	out := string(s.base)
+	out = metaTitleRe.ReplaceAllString(out, "<title>"+escapedName+"</title>")
+	out = ogTitleRe.ReplaceAllString(out, "${1}"+escapedName+"${2}")
+	out = ogSiteNameRe.ReplaceAllString(out, "${1}"+escapedName+"${2}")
+	out = ogDescRe.ReplaceAllString(out, "${1}"+escapedDescription+"${2}")
+	return out
+}
+
 func (s *SPA) writeInjected(w http.ResponseWriter, r *http.Request, id uuid.UUID, meta EventOGPMeta) {
 	escaped := escapeReplacement(html.EscapeString(meta.Title))
-	out := string(s.base)
+	out := s.renderBase()
 	out = metaTitleRe.ReplaceAllString(out, "<title>"+escaped+"</title>")
 	out = ogTitleRe.ReplaceAllString(out, "${1}"+escaped+"${2}")
 	out = ogDescRe.ReplaceAllString(out, "${1}"+escapeReplacement(OGPDescription)+"${2}")
