@@ -32,12 +32,98 @@ const stubIndex = `<!doctype html>
 
 func newTestSPA(t *testing.T, get EventOGPGetter) *SPA {
 	t.Helper()
+	return newTestSPAWithAppName(t, get, func() string { return "" })
+}
+
+func newTestSPAWithAppName(t *testing.T, get EventOGPGetter, getAppName AppNameGetter) *SPA {
+	t.Helper()
 	fsys := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte(stubIndex)}}
-	spa, err := NewSPA(fsys, get)
+	spa, err := NewSPA(fsys, get, getAppName)
 	if err != nil {
 		t.Fatalf("NewSPA: %v", err)
 	}
 	return spa
+}
+
+func TestSPAInjectsAppName(t *testing.T) {
+	spa := newTestSPAWithAppName(t, func(id uuid.UUID) (EventOGPMeta, error) {
+		return EventOGPMeta{}, nil
+	}, func() string {
+		return `My$1<App>&"'`
+	})
+
+	rec := httptest.NewRecorder()
+	spa.ServeHTTP(rec, httptest.NewRequest("GET", "/admin/settings", nil))
+
+	body := rec.Body.String()
+	escaped := `My$1&lt;App&gt;&amp;&#34;&#39;`
+	if !strings.Contains(body, "<title>"+escaped+"</title>") {
+		t.Errorf("title not injected literally: %s", body)
+	}
+	if !strings.Contains(body, `property="og:title" content="`+escaped+`"`) {
+		t.Errorf("og:title not injected literally: %s", body)
+	}
+	if !strings.Contains(body, `property="og:site_name" content="`+escaped+`"`) {
+		t.Errorf("og:site_name not injected literally: %s", body)
+	}
+	if !strings.Contains(body, `property="og:description" content="`+escaped+`で予定を共有しよう"`) {
+		t.Errorf("og:description not injected literally: %s", body)
+	}
+	if strings.Contains(body, "miSchedule") {
+		t.Errorf("default app name must be replaced: %s", body)
+	}
+	if rec.Header().Get("Cache-Control") != "no-cache" {
+		t.Errorf("Cache-Control = %q", rec.Header().Get("Cache-Control"))
+	}
+}
+
+func TestSPAAppNameFallback(t *testing.T) {
+	cases := []struct {
+		name string
+		get  AppNameGetter
+	}{
+		{"empty", func() string { return "" }},
+		{"whitespace", func() string { return "   " }},
+		{"control", func() string { return "Bad\nName" }},
+		{"nil getter", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			spa := newTestSPAWithAppName(t, nil, c.get)
+			rec := httptest.NewRecorder()
+			spa.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+			body := rec.Body.String()
+			if !strings.Contains(body, "<title>miSchedule</title>") {
+				t.Errorf("fallback title missing: %s", body)
+			}
+			if !strings.Contains(body, `property="og:site_name" content="miSchedule"`) {
+				t.Errorf("fallback site_name missing: %s", body)
+			}
+		})
+	}
+}
+
+func TestSPAEventPageKeepsEventTitleWithCustomAppName(t *testing.T) {
+	id := uuid.New()
+	spa := newTestSPAWithAppName(t, func(id uuid.UUID) (EventOGPMeta, error) {
+		return EventOGPMeta{Title: "EVENT"}, nil
+	}, func() string {
+		return "CustomApp"
+	})
+
+	rec := httptest.NewRecorder()
+	spa.ServeHTTP(rec, httptest.NewRequest("GET", "/events/"+id.String(), nil))
+
+	body := rec.Body.String()
+	if !strings.Contains(body, "<title>EVENT</title>") {
+		t.Errorf("event title not preserved: %s", body)
+	}
+	if !strings.Contains(body, `property="og:site_name" content="CustomApp"`) {
+		t.Errorf("custom app name missing from og:site_name: %s", body)
+	}
+	if !strings.Contains(body, `property="og:description" content="`+OGPDescription+`"`) {
+		t.Errorf("event og:description not injected: %s", body)
+	}
 }
 
 func TestSPAInjectsEventOGP(t *testing.T) {

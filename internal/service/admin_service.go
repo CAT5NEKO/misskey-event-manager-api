@@ -3,7 +3,9 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"miSchedule/internal/config"
@@ -456,9 +458,21 @@ func normalizeSettingValue(key string, value json.RawMessage) (json.RawMessage, 
 		if err := json.Unmarshal(value, &name); err != nil {
 			return nil, &ValidationError{Message: "アプリ名は文字列で指定してください"}
 		}
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return nil, &ValidationError{Message: "アプリ名を入力してください"}
+		}
+		if strings.IndexFunc(name, unicode.IsControl) >= 0 {
+			return nil, &ValidationError{Message: "アプリ名に制御文字は使用できません"}
+		}
 		if utf8.RuneCountInString(name) > 100 {
 			return nil, &ValidationError{Message: "アプリ名は100文字以内で指定してください"}
 		}
+		encoded, err := json.Marshal(name)
+		if err != nil {
+			return nil, err
+		}
+		return encoded, nil
 	case "notification.default_timing":
 		var timings []int
 		if err := json.Unmarshal(value, &timings); err != nil {
