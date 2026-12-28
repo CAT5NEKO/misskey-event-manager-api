@@ -553,8 +553,13 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 		if !validEventStatus(*input.Status) {
 			return nil, &ValidationError{Message: "ステータスが不正です"}
 		}
-		if *input.Status == model.EventStatusPostponed && origStatus != model.EventStatusPostponed && !scheduleFixed(event) {
-			return nil, &ValidationError{Message: "予定が確定してから延期に設定できます"}
+		if *input.Status == model.EventStatusPostponed && origStatus != model.EventStatusPostponed {
+			if origStatus == model.EventStatusCancelled {
+				return nil, &ValidationError{Message: "中止済みのイベントは延期に変更できません"}
+			}
+			if !scheduleFixed(event) {
+				return nil, &ValidationError{Message: "予定が確定してから延期に設定できます"}
+			}
 		}
 		event.Status = *input.Status
 	}

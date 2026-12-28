@@ -671,6 +671,21 @@ func (r *EventRepo) ClaimEventNotification(eventID, userID uuid.UUID, notificati
 	return affected == 1, nil
 }
 
+func (r *EventRepo) ReleaseEventNotificationClaim(eventID, userID uuid.UUID, notificationType string, timingMinutes int) error {
+	_, err := namedExec(r.db,
+		`DELETE FROM event_notification_deliveries
+		WHERE event_id = :event_id AND user_id = :user_id
+		AND notification_type = :notification_type AND timing_minutes = :timing_minutes`,
+		map[string]interface{}{
+			"event_id":          eventID,
+			"user_id":           userID,
+			"notification_type": notificationType,
+			"timing_minutes":    timingMinutes,
+		},
+	)
+	return err
+}
+
 func (r *EventRepo) SetNotifiedAt(eventID uuid.UUID, notifiedAt model.TimeArray) error {
 	_, err := namedExec(r.db, `UPDATE events SET notified_at = :notified_at WHERE id = :id`, map[string]interface{}{
 		"notified_at": notifiedAt,

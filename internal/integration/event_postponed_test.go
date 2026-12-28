@@ -168,6 +168,26 @@ func TestPostponedStatusEligibilityAndEffects(t *testing.T) {
 	if _, err := svc.Update(ambiguousUnfixed, updateStatusInput(model.EventStatusPostponed), creator, false, "127.0.0.1", "ua"); err != nil {
 		t.Fatalf("postpone finalized ambiguous event: %v", err)
 	}
+
+	cancelled, err := svc.Create(makeInput[model.CreateEventInput](t, map[string]any{
+		"title":               "中止から延期",
+		"event_date":          eventDate,
+		"notification_timing": []any{},
+	}), creator, "127.0.0.1", "ua")
+	if err != nil {
+		t.Fatalf("create cancelled source event: %v", err)
+	}
+	if _, err := svc.Update(cancelled.ID, updateStatusInput(model.EventStatusCancelled), creator, false, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("cancel event: %v", err)
+	}
+	if _, err := svc.Update(cancelled.ID, updateStatusInput(model.EventStatusPostponed), creator, false, "127.0.0.1", "ua"); err == nil {
+		t.Fatal("cancelled event was changed to postponed")
+	} else {
+		var ve *service.ValidationError
+		if !errors.As(err, &ve) || ve.Message != "中止済みのイベントは延期に変更できません" {
+			t.Fatalf("cancelled postponement error = %v", err)
+		}
+	}
 }
 
 func TestPostponedNotificationRecipientsAndReset(t *testing.T) {
@@ -300,5 +320,102 @@ func TestPostponedNotificationRecipientsAndReset(t *testing.T) {
 	}
 	if len(creatorReceiver.snapshot()) != 0 {
 		t.Fatal("actor received self notification on re-postpone")
+	}
+}
+
+func TestPostponedNotificationRetriesOnlyFailedRecipients(t *testing.T) {
+	db := testDB(t)
+	resetDB(t, db)
+	integrationKey := "0123456789abcdef0123456789abcdef"
+	tc, err := auth.NewTokenCrypto(integrationKey)
+	if err != nil {
+		t.Fatalf("crypto: %v", err)
+	}
+	creatorReceiver := newNotificationReceiver(t)
+	okReceiver := newNotificationReceiver(t)
+	failReceiver := newNotificationReceiver(t)
+	creatorID := seedNotificationRecipient(t, db, "retry-creator", creatorReceiver.host, "token-creator", tc)
+	okID := seedNotificationRecipient(t, db, "retry-ok", okReceiver.host, "token-ok", tc)
+	failID := seedNotificationRecipient(t, db, "retry-fail", failReceiver.host, "token-fail", tc)
+
+	svc := newService(t, db)
+	event, err := svc.Create(makeInput[model.CreateEventInput](t, map[string]any{
+		"title":               "延期リトライ",
+		"event_date":          time.Now().Add(48 * time.Hour),
+		"notification_timing": []any{},
+	}), creatorID, "127.0.0.1", "ua")
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO event_participants (event_id, user_id, status) VALUES
+		($1, $2, 'attending'), ($1, $3, 'pending')`,
+		event.ID, okID, failID,
+	); err != nil {
+		t.Fatalf("seed participants: %v", err)
+	}
+	if _, err := svc.Update(event.ID, updateStatusInput(model.EventStatusPostponed), creatorID, false, "127.0.0.1", "ua"); err != nil {
+		t.Fatalf("postpone event: %v", err)
+	}
+	failReceiver.setFailing(true)
+	cfg := &config.Config{
+		PublicURL:            "https://calendar.example",
+		NotificationInterval: 60,
+		DevMode:              true,
+	}
+	newScheduler := func() *notifier.NotificationScheduler {
+		return notifier.NewNotificationScheduler(
+			cfg,
+			repository.NewEventRepo(db),
+			repository.NewParticipantRepo(db),
+			repository.NewAvailabilityRepo(db),
+			repository.NewUserRepo(db, tc),
+			repository.NewAuditLogRepo(db),
+		)
+	}
+	newScheduler().ProcessDueOnce()
+
+	if len(okReceiver.snapshot()) != 1 {
+		t.Fatalf("successful recipient calls = %d, want 1", len(okReceiver.snapshot()))
+	}
+	if len(failReceiver.snapshot()) != 0 {
+		t.Fatalf("failing recipient recorded calls = %d, want 0", len(failReceiver.snapshot()))
+	}
+	var notifiedAt *time.Time
+	if err := db.QueryRow(`SELECT postponed_notified_at FROM events WHERE id=$1`, event.ID).Scan(&notifiedAt); err != nil {
+		t.Fatalf("query marker: %v", err)
+	}
+	if notifiedAt != nil {
+		t.Fatal("postponed_notified_at was set despite partial failure")
+	}
+	var okDeliveries, failDeliveries int
+	if err := db.QueryRow(
+		`SELECT
+		 COUNT(*) FILTER (WHERE user_id=$2),
+		 COUNT(*) FILTER (WHERE user_id=$3)
+		 FROM event_notification_deliveries
+		 WHERE event_id=$1 AND notification_type='postponed'`,
+		event.ID, okID, failID,
+	).Scan(&okDeliveries, &failDeliveries); err != nil {
+		t.Fatalf("query deliveries: %v", err)
+	}
+	if okDeliveries != 1 || failDeliveries != 0 {
+		t.Fatalf("deliveries after partial failure = ok:%d fail:%d", okDeliveries, failDeliveries)
+	}
+	if len(creatorReceiver.snapshot()) != 0 {
+		t.Fatal("actor received self notification during retry")
+	}
+
+	failReceiver.setFailing(false)
+	newScheduler().ProcessDueOnce()
+	if len(okReceiver.snapshot()) != 1 || len(failReceiver.snapshot()) != 1 {
+		t.Fatalf("retry calls = ok:%d fail:%d, want 1 each",
+			len(okReceiver.snapshot()), len(failReceiver.snapshot()))
+	}
+	if err := db.QueryRow(`SELECT postponed_notified_at FROM events WHERE id=$1`, event.ID).Scan(&notifiedAt); err != nil {
+		t.Fatalf("query marker after retry: %v", err)
+	}
+	if notifiedAt == nil {
+		t.Fatal("postponed_notified_at was not set after retry completed")
 	}
 }
