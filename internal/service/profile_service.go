@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	maxProfileBioLength  = 200
+	maxProfileBioLength  = 1500
 	profileEventPageSize = 50
 )
 
@@ -44,7 +44,7 @@ func normalizeProfileBio(raw string) (string, error) {
 		}
 	}
 	if utf8.RuneCountInString(normalized) > maxProfileBioLength {
-		return "", &ValidationError{Message: "自己紹介文は200文字以内で入力してください"}
+		return "", &ValidationError{Message: fmt.Sprintf("自己紹介文は%d文字以内で入力してください", maxProfileBioLength)}
 	}
 	return normalized, nil
 }

@@ -11,10 +11,10 @@ func TestNormalizeProfileBio(t *testing.T) {
 	if err != nil || got != "hello\nworld" {
 		t.Fatalf("normalize = %q, %v", got, err)
 	}
-	emoji := strings.Repeat("😀", 200)
+	emoji := strings.Repeat("😀", 1500)
 	got, err = normalizeProfileBio(emoji)
-	if err != nil || utf8.RuneCountInString(got) != 200 {
-		t.Fatalf("200 emoji should be accepted: runes=%d err=%v", utf8.RuneCountInString(got), err)
+	if err != nil || utf8.RuneCountInString(got) != 1500 {
+		t.Fatalf("1500 emoji should be accepted: runes=%d err=%v", utf8.RuneCountInString(got), err)
 	}
 	family := "👨‍👩‍👧‍👦"
 	if got, err := normalizeProfileBio(family); err != nil || got != family {
@@ -24,7 +24,7 @@ func TestNormalizeProfileBio(t *testing.T) {
 		name string
 		in   string
 	}{
-		{"too long", strings.Repeat("あ", 201)},
+		{"too long", strings.Repeat("あ", 1501)},
 		{"bidi", "abc\u202edef"},
 		{"zero width space", "abc\u200bdef"},
 		{"line separator", "abc\u2028def"},

@@ -185,6 +185,7 @@ func main() {
 				r.Use(middleware.BodyLimit(1 << 20))
 				r.Get("/auth/me", authHandler.Me)
 				r.Get("/auth/me/profile", authHandler.GetProfileSettings)
+				r.Get("/auth/me/profile/misskey", authHandler.GetMisskeyProfile)
 				r.Put("/auth/me/profile", authHandler.UpdateProfile)
 				r.Put("/auth/me/settings", authHandler.UpdateNotificationSettings)
 				r.Post("/auth/revoke", authHandler.Revoke)
