@@ -99,7 +99,7 @@ func TestEventDayWindowForDST(t *testing.T) {
 
 func TestBuildEventDayNotificationBody(t *testing.T) {
 	id := uuid.MustParse("10000000-0000-4000-8000-000000000000")
-	withoutURL := buildEventDayNotificationBody("忘年会", id, "")
+	withoutURL := buildEventDayNotificationBody("忘年会", id, "", "")
 	wantWithoutURL := "[本日開催] 忘年会\n本日はイベントの開催日です。"
 	if withoutURL != wantWithoutURL {
 		t.Errorf("body without URL = %q, want %q", withoutURL, wantWithoutURL)
@@ -107,8 +107,8 @@ func TestBuildEventDayNotificationBody(t *testing.T) {
 	if len(withoutURL) > 0 && withoutURL[len(withoutURL)-1] == '\n' {
 		t.Errorf("body without URL has trailing newline: %q", withoutURL)
 	}
-	withURL := buildEventDayNotificationBody("忘年会", id, "https://example.com")
-	wantWithURL := "[本日開催] 忘年会\n本日はイベントの開催日です。\nhttps://example.com/events/" + id.String()
+	withURL := buildEventDayNotificationBody("忘年会", id, "https://example.com", "example.com")
+	wantWithURL := "[本日開催] 忘年会\n本日はイベントの開催日です。\nhttps://example.com/events/" + id.String() + "?from=example.com"
 	if withURL != wantWithURL {
 		t.Errorf("body with URL = %q, want %q", withURL, wantWithURL)
 	}
@@ -239,11 +239,12 @@ func TestEventDayNotifierSendsOnceWithFixedWindow(t *testing.T) {
 	if len(sender.calls) != 2 {
 		t.Fatalf("send calls = %d, want 2", len(sender.calls))
 	}
-	wantBody := "[本日開催] 忘年会\n本日はイベントの開催日です。\nhttps://schedule.example/events/" + eventID.String()
-	if sender.calls[0].host != "misskey.example" || sender.calls[0].token != "token-"+user1.String() || sender.calls[0].body != wantBody {
+	wantBody1 := "[本日開催] 忘年会\n本日はイベントの開催日です。\nhttps://schedule.example/events/" + eventID.String() + "?from=misskey.example"
+	wantBody2 := "[本日開催] 忘年会\n本日はイベントの開催日です。\nhttps://schedule.example/events/" + eventID.String() + "?from=other.example"
+	if sender.calls[0].host != "misskey.example" || sender.calls[0].token != "token-"+user1.String() || sender.calls[0].body != wantBody1 {
 		t.Errorf("first send = %+v", sender.calls[0])
 	}
-	if sender.calls[1].host != "other.example" || sender.calls[1].token != "token-"+user2.String() || sender.calls[1].body != wantBody {
+	if sender.calls[1].host != "other.example" || sender.calls[1].token != "token-"+user2.String() || sender.calls[1].body != wantBody2 {
 		t.Errorf("second send = %+v", sender.calls[1])
 	}
 	if len(store.claimCalls) != 4 {

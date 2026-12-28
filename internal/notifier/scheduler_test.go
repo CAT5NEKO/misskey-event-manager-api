@@ -91,7 +91,7 @@ func TestBuildNotificationBodyTiming(t *testing.T) {
 		{1, "あと1分"},
 	}
 	for _, c := range cases {
-		got := buildNotificationBody("テスト", id, c.timingMin, "")
+		got := buildNotificationBody("テスト", id, c.timingMin, "", "")
 		want := "[期限] テスト（" + c.want + "）"
 		if got != want {
 			t.Errorf("timingMin=%d: got %q, want %q", c.timingMin, got, want)
@@ -101,8 +101,8 @@ func TestBuildNotificationBodyTiming(t *testing.T) {
 
 func TestBuildNotificationBodyWithURL(t *testing.T) {
 	id := uuid.MustParse("20000000-0000-4000-8000-000000000000")
-	got := buildNotificationBody("テストスケジュール", id, 1440, "https://example.com")
-	want := "[期限] テストスケジュール（あと1日）\nhttps://example.com/events/20000000-0000-4000-8000-000000000000"
+	got := buildNotificationBody("テストスケジュール", id, 1440, "https://example.com", "example.com")
+	want := "[期限] テストスケジュール（あと1日）\nhttps://example.com/events/20000000-0000-4000-8000-000000000000?from=example.com"
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -110,7 +110,7 @@ func TestBuildNotificationBodyWithURL(t *testing.T) {
 
 func TestBuildNotificationBodyWithoutURL(t *testing.T) {
 	id := uuid.MustParse("30000000-0000-4000-8000-000000000000")
-	got := buildNotificationBody("テスト", id, 180, "")
+	got := buildNotificationBody("テスト", id, 180, "", "example.com")
 	if got != "[期限] テスト（あと3時間）" {
 		t.Errorf("expected single line without trailing newline, got %q", got)
 	}
@@ -376,7 +376,7 @@ func TestBuildNotificationBodyBoundaries(t *testing.T) {
 	}
 	for _, c := range cases {
 		want := "[期限] タイトル（" + c.want + "）"
-		if got := buildNotificationBody("タイトル", id, c.timingMin, ""); got != want {
+		if got := buildNotificationBody("タイトル", id, c.timingMin, "", ""); got != want {
 			t.Errorf("timingMin=%d: got %q, want %q", c.timingMin, got, want)
 		}
 	}
@@ -399,13 +399,13 @@ func TestBuildNotificationBodyURLPresence(t *testing.T) {
 	}
 
 	for _, c := range cases {
-		withURL := buildNotificationBody("件名", id, c.timingMin, base)
-		wantWithURL := "[期限] 件名（" + c.desc + "）\n" + base + "/events/" + id.String()
+		withURL := buildNotificationBody("件名", id, c.timingMin, base, "example.com")
+		wantWithURL := "[期限] 件名（" + c.desc + "）\n" + base + "/events/" + id.String() + "?from=example.com"
 		if withURL != wantWithURL {
 			t.Errorf("timingMin=%d with URL: got %q, want %q", c.timingMin, withURL, wantWithURL)
 		}
 
-		withoutURL := buildNotificationBody("件名", id, c.timingMin, "")
+		withoutURL := buildNotificationBody("件名", id, c.timingMin, "", "example.com")
 		wantWithoutURL := "[期限] 件名（" + c.desc + "）"
 		if withoutURL != wantWithoutURL {
 			t.Errorf("timingMin=%d without URL: got %q, want %q", c.timingMin, withoutURL, wantWithoutURL)
@@ -601,22 +601,73 @@ func TestBuildFinalizeNotificationBodiesIncludeDate(t *testing.T) {
 	id := uuid.MustParse("10000000-0000-4000-8000-000000000000")
 	finalized := time.Date(2026, 12, 31, 23, 59, 59, 0, time.Local)
 
-	attending := buildFinalizeAttendingBody("新年会", id, finalized, "https://example.com")
+	attending := buildFinalizeAttendingBody("新年会", id, finalized, "https://example.com", "example.com")
 	if !strings.Contains(attending, "2026年12月31日") {
 		t.Errorf("attending body missing localized date: %q", attending)
 	}
 	if !strings.Contains(attending, "あなたは「参加」で登録されました") {
 		t.Errorf("attending body missing participation message: %q", attending)
 	}
-	if !strings.Contains(attending, "https://example.com/events/"+id.String()) {
+	if !strings.Contains(attending, "https://example.com/events/"+id.String()+"?from=example.com") {
 		t.Errorf("attending body missing event link: %q", attending)
 	}
 
-	maybe := buildFinalizeMaybeBody("新年会", id, finalized, "https://example.com")
+	maybe := buildFinalizeMaybeBody("新年会", id, finalized, "https://example.com", "example.com")
 	if !strings.Contains(maybe, "2026年12月31日") {
 		t.Errorf("maybe body missing localized date: %q", maybe)
 	}
 	if !strings.Contains(maybe, "「参加」を押してください") {
 		t.Errorf("maybe body missing call to action: %q", maybe)
+	}
+	if !strings.Contains(maybe, "https://example.com/events/"+id.String()+"?from=example.com") {
+		t.Errorf("maybe body missing event link: %q", maybe)
+	}
+}
+
+func TestEventLinkIncludesNormalizedRecipientHost(t *testing.T) {
+	id := uuid.MustParse("10000000-0000-4000-8000-000000000000")
+	cases := []struct {
+		base string
+		host string
+		want string
+	}{
+		{"https://example.com", "Example.COM", "\nhttps://example.com/events/" + id.String() + "?from=example.com"},
+		{"https://example.com/", "localhost:3000", "\nhttps://example.com/events/" + id.String() + "?from=localhost%3A3000"},
+		{"https://example.com", "https://fedi.example/", "\nhttps://example.com/events/" + id.String() + "?from=fedi.example"},
+	}
+	for _, c := range cases {
+		if got := eventLink(c.base, id, c.host); got != c.want {
+			t.Errorf("eventLink(%q, %q) = %q, want %q", c.base, c.host, got, c.want)
+		}
+	}
+}
+
+func TestEventLinkOmitsInvalidRecipientHost(t *testing.T) {
+	id := uuid.MustParse("20000000-0000-4000-8000-000000000000")
+	want := "\nhttps://example.com/events/" + id.String()
+	for _, host := range []string{"", " ", "user@example.com", "example.com/path", "example .com", "javascript:alert(1)"} {
+		if got := eventLink("https://example.com", id, host); got != want {
+			t.Errorf("eventLink invalid host %q = %q, want %q", host, got, want)
+		}
+	}
+	if got := eventLink("", id, "example.com"); got != "" {
+		t.Errorf("empty base link = %q, want empty", got)
+	}
+}
+
+func TestNotificationBodiesIncludeRecipientHost(t *testing.T) {
+	id := uuid.MustParse("30000000-0000-4000-8000-000000000000")
+	finalized := time.Date(2026, 12, 31, 22, 0, 0, 0, time.Local)
+	link := "https://schedule.example/events/" + id.String() + "?from=my-instance.example"
+	bodies := map[string]string{
+		"decision":  buildDecisionNotificationBody("イベント", id, "https://schedule.example", "my-instance.example"),
+		"attending": buildFinalizeAttendingBody("イベント", id, finalized, "https://schedule.example", "my-instance.example"),
+		"maybe":     buildFinalizeMaybeBody("イベント", id, finalized, "https://schedule.example", "my-instance.example"),
+		"eventday":  buildEventDayNotificationBody("イベント", id, "https://schedule.example", "my-instance.example"),
+	}
+	for name, body := range bodies {
+		if !strings.Contains(body, link) {
+			t.Errorf("%s body missing recipient link: %q", name, body)
+		}
 	}
 }
