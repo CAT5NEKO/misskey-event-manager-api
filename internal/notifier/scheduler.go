@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -226,7 +227,7 @@ func (ns *NotificationScheduler) notifyDecisionsDue() {
 			ns.fail(key, persist)
 			continue
 		}
-		body := buildDecisionNotificationBody(event.Title, event.ID, ns.cfg.PublicURL)
+		body := buildDecisionNotificationBody(event.Title, event.ID, ns.cfg.PublicURL, creator.MisskeyHost)
 		attempted, succeeded, err := claimAndSend(
 			func() (bool, error) {
 				return ns.eventRepo.ClaimEventNotification(event.ID, creator.ID, "decision", 0)
@@ -287,22 +288,21 @@ func (ns *NotificationScheduler) notifyFinalizeDue() {
 			if idx >= len(a.Marks) {
 				continue
 			}
-			var body string
-			switch a.Marks[idx] {
-			case model.MarkYes:
-				body = buildFinalizeAttendingBody(event.Title, event.ID, *event.EventDate, ns.cfg.PublicURL)
-			case model.MarkMaybe:
-				body = buildFinalizeMaybeBody(event.Title, event.ID, *event.EventDate, ns.cfg.PublicURL)
-			default:
-				continue
-			}
-
 			user, err := ns.userRepo.FindByID(a.UserID)
 			if err != nil || user == nil || !user.IsActive {
 				continue
 			}
 			token, err := ns.userRepo.DecryptToken(user)
 			if err != nil {
+				continue
+			}
+			var body string
+			switch a.Marks[idx] {
+			case model.MarkYes:
+				body = buildFinalizeAttendingBody(event.Title, event.ID, *event.EventDate, ns.cfg.PublicURL, user.MisskeyHost)
+			case model.MarkMaybe:
+				body = buildFinalizeMaybeBody(event.Title, event.ID, *event.EventDate, ns.cfg.PublicURL, user.MisskeyHost)
+			default:
 				continue
 			}
 
@@ -411,7 +411,7 @@ func nextNotifyDelay(events []model.Event, interval time.Duration, now time.Time
 	return next
 }
 
-func buildNotificationBody(title string, eventID uuid.UUID, timingMin int, eventURLBase string) string {
+func buildNotificationBody(title string, eventID uuid.UUID, timingMin int, eventURLBase, recipientHost string) string {
 	var timingDesc string
 	switch {
 	case timingMin >= 1440:
@@ -423,33 +423,35 @@ func buildNotificationBody(title string, eventID uuid.UUID, timingMin int, event
 	}
 
 	body := fmt.Sprintf("[期限] %s（%s）", title, timingDesc)
-	if eventURLBase != "" {
-		body += fmt.Sprintf("\n%s/events/%s", eventURLBase, eventID.String())
-	}
+	body += eventLink(eventURLBase, eventID, recipientHost)
 	return body
 }
 
-func eventLink(eventURLBase string, eventID uuid.UUID) string {
+func eventLink(eventURLBase string, eventID uuid.UUID, recipientHost string) string {
 	if eventURLBase == "" {
 		return ""
 	}
-	return fmt.Sprintf("\n%s/events/%s", eventURLBase, eventID.String())
+	link := fmt.Sprintf("%s/events/%s", strings.TrimRight(eventURLBase, "/"), eventID.String())
+	if normalizedHost, err := hostutil.ValidateAndNormalize(recipientHost); err == nil {
+		link += "?from=" + url.QueryEscape(normalizedHost)
+	}
+	return "\n" + link
 }
 
-func buildDecisionNotificationBody(title string, eventID uuid.UUID, eventURLBase string) string {
-	return fmt.Sprintf("[日程決定のお願い] %s\n回答期限を迎えました。日程を確定してください。%s", title, eventLink(eventURLBase, eventID))
+func buildDecisionNotificationBody(title string, eventID uuid.UUID, eventURLBase, recipientHost string) string {
+	return fmt.Sprintf("[日程決定のお願い] %s\n回答期限を迎えました。日程を確定してください。%s", title, eventLink(eventURLBase, eventID, recipientHost))
 }
 
 func formatFinalizedDate(t time.Time) string {
 	return t.In(time.Local).Format("2006年1月2日")
 }
 
-func buildFinalizeAttendingBody(title string, eventID uuid.UUID, finalized time.Time, eventURLBase string) string {
-	return fmt.Sprintf("[日程確定] %s\n日程が決まりました：%s\nあなたは「参加」で登録されました。%s", title, formatFinalizedDate(finalized), eventLink(eventURLBase, eventID))
+func buildFinalizeAttendingBody(title string, eventID uuid.UUID, finalized time.Time, eventURLBase, recipientHost string) string {
+	return fmt.Sprintf("[日程確定] %s\n日程が決まりました：%s\nあなたは「参加」で登録されました。%s", title, formatFinalizedDate(finalized), eventLink(eventURLBase, eventID, recipientHost))
 }
 
-func buildFinalizeMaybeBody(title string, eventID uuid.UUID, finalized time.Time, eventURLBase string) string {
-	return fmt.Sprintf("[日程確定] %s\n日程が決まりました：%s\n参加する場合は、イベントページから「参加」を押してください。%s", title, formatFinalizedDate(finalized), eventLink(eventURLBase, eventID))
+func buildFinalizeMaybeBody(title string, eventID uuid.UUID, finalized time.Time, eventURLBase, recipientHost string) string {
+	return fmt.Sprintf("[日程確定] %s\n日程が決まりました：%s\n参加する場合は、イベントページから「参加」を押してください。%s", title, formatFinalizedDate(finalized), eventLink(eventURLBase, eventID, recipientHost))
 }
 
 func (ns *NotificationScheduler) trySendNotifications(event model.Event, timingMin int) (int, int) {
@@ -515,7 +517,7 @@ func (ns *NotificationScheduler) trySendNotifications(event model.Event, timingM
 }
 
 func (ns *NotificationScheduler) sendSingleNotification(host, token, title string, eventID uuid.UUID, timingMin int) bool {
-	body := buildNotificationBody(title, eventID, timingMin, ns.cfg.PublicURL)
+	body := buildNotificationBody(title, eventID, timingMin, ns.cfg.PublicURL, host)
 	return ns.sendNotification(host, token, body)
 }
 

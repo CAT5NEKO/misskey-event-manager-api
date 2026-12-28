@@ -111,12 +111,12 @@ func (n *EventDayNotifier) notifyTarget(target model.EventDayNotificationTarget,
 	if !claimed {
 		return
 	}
-	body := buildEventDayNotificationBody(target.Title, target.EventID, n.publicURL)
+	body := buildEventDayNotificationBody(target.Title, target.EventID, n.publicURL, user.MisskeyHost)
 	if !n.sender.Send(user.MisskeyHost, token, body) {
 		log.Printf("event day notification delivery failed for event %s user %s", target.EventID, target.UserID)
 	}
 }
 
-func buildEventDayNotificationBody(title string, eventID uuid.UUID, eventURLBase string) string {
-	return fmt.Sprintf("[本日開催] %s\n本日はイベントの開催日です。%s", title, eventLink(eventURLBase, eventID))
+func buildEventDayNotificationBody(title string, eventID uuid.UUID, eventURLBase, recipientHost string) string {
+	return fmt.Sprintf("[本日開催] %s\n本日はイベントの開催日です。%s", title, eventLink(eventURLBase, eventID, recipientHost))
 }

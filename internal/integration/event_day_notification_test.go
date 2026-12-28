@@ -227,7 +227,7 @@ func TestEventDayNotificationRecipientAndSettingsMatrix(t *testing.T) {
 		if call.host != "misskey.example" {
 			t.Errorf("host = %q, want misskey.example", call.host)
 		}
-		wantBody := "[本日開催] 忘年会\n本日はイベントの開催日です。\nhttps://schedule.example/events/" + eventID.String()
+		wantBody := "[本日開催] 忘年会\n本日はイベントの開催日です。\nhttps://schedule.example/events/" + eventID.String() + "?from=misskey.example"
 		if call.body != wantBody {
 			t.Errorf("body = %q, want %q", call.body, wantBody)
 		}
