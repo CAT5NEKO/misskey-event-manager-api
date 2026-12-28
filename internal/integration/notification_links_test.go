@@ -25,16 +25,15 @@ type capturedNotification struct {
 }
 
 type notificationReceiver struct {
-	server *httptest.Server
-	host   string
-	mu     sync.Mutex
-	calls  []capturedNotification
+	host  string
+	mu    sync.Mutex
+	calls []capturedNotification
 }
 
 func newNotificationReceiver(t *testing.T) *notificationReceiver {
 	t.Helper()
 	receiver := &notificationReceiver{}
-	receiver.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/notifications/create" {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -54,8 +53,8 @@ func newNotificationReceiver(t *testing.T) *notificationReceiver {
 		receiver.mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	}))
-	receiver.host = strings.TrimPrefix(receiver.server.URL, "http://")
-	t.Cleanup(receiver.server.Close)
+	receiver.host = strings.TrimPrefix(server.URL, "http://")
+	t.Cleanup(server.Close)
 	return receiver
 }
 
@@ -119,35 +118,32 @@ func TestNotificationLinksIncludeRecipientHostForAllNotificationTypes(t *testing
 	memberID := seedNotificationRecipient(t, db, "notify-member", memberReceiver.host, "token-member", tc)
 
 	now := time.Now()
-	reminderDeadline := now.Add(59 * time.Minute)
 	var reminderEventID uuid.UUID
 	if err := db.QueryRow(
 		`INSERT INTO events (creator_id, title, status, schedule_mode, deadline, notification_timing, notified_at)
 		VALUES ($1, 'リマインダー予定', 'active', 'normal', $2, ARRAY[60], '{}') RETURNING id`,
-		creatorID, reminderDeadline,
+		creatorID, now.Add(59*time.Minute),
 	).Scan(&reminderEventID); err != nil {
 		t.Fatalf("seed reminder event: %v", err)
 	}
 	insertPhaseParticipant(t, db, reminderEventID, creatorID)
 	insertPhaseParticipant(t, db, reminderEventID, memberID)
 
-	decisionDeadline := now.Add(-time.Hour)
 	var decisionEventID uuid.UUID
 	if err := db.QueryRow(
 		`INSERT INTO events (creator_id, title, status, schedule_mode, deadline, notification_timing, candidate_dates)
 		VALUES ($1, '日程決定予定', 'active', 'ambiguous', $2, '{}', ARRAY['2026-12-28']::date[]) RETURNING id`,
-		creatorID, decisionDeadline,
+		creatorID, now.Add(-time.Hour),
 	).Scan(&decisionEventID); err != nil {
 		t.Fatalf("seed decision event: %v", err)
 	}
 
 	eventDate := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, time.Local).AddDate(0, 0, 2)
-	candidateDate := eventDate.Format("2006-01-02")
 	var finalizeEventID uuid.UUID
 	if err := db.QueryRow(
 		`INSERT INTO events (creator_id, title, status, schedule_mode, candidate_dates, event_date, finalized_at, notification_timing)
 		VALUES ($1, '日程確定予定', 'active', 'ambiguous', ARRAY[$2]::date[], $3, $4, '{}') RETURNING id`,
-		creatorID, candidateDate, eventDate, now,
+		creatorID, eventDate.Format("2006-01-02"), eventDate, now,
 	).Scan(&finalizeEventID); err != nil {
 		t.Fatalf("seed finalize event: %v", err)
 	}

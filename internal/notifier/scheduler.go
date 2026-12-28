@@ -23,6 +23,7 @@ import (
 const (
 	maxNotificationAttempts = 5
 	maxNotificationBackoff  = 30 * time.Minute
+	minNotificationInterval = 30 * time.Second
 )
 
 type reminderAction int
@@ -90,11 +91,16 @@ func NewNotificationScheduler(
 	return ns
 }
 
-func (ns *NotificationScheduler) Run() {
+func (ns *NotificationScheduler) effectiveInterval() time.Duration {
 	interval := time.Duration(ns.cfg.NotificationInterval) * time.Second
-	if interval < 30*time.Second {
-		interval = 30 * time.Second
+	if interval < minNotificationInterval {
+		return minNotificationInterval
 	}
+	return interval
+}
+
+func (ns *NotificationScheduler) Run() {
+	interval := ns.effectiveInterval()
 	ns.interval = interval
 
 	go func() {
@@ -179,12 +185,8 @@ func (ns *NotificationScheduler) cycle(interval time.Duration) {
 }
 
 func (ns *NotificationScheduler) ProcessDueOnce() {
-	interval := time.Duration(ns.cfg.NotificationInterval) * time.Second
-	if interval < 30*time.Second {
-		interval = 30 * time.Second
-	}
-	ns.interval = interval
-	ns.processDue(interval)
+	ns.interval = ns.effectiveInterval()
+	ns.processDue(ns.interval)
 }
 
 func (ns *NotificationScheduler) processDue(interval time.Duration) []model.Event {
