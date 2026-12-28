@@ -174,11 +174,24 @@ func (ns *NotificationScheduler) fail(key string, persist func() error) {
 }
 
 func (ns *NotificationScheduler) cycle(interval time.Duration) {
+	events := ns.processDue(interval)
+	time.Sleep(nextNotifyDelay(events, interval, time.Now()))
+}
+
+func (ns *NotificationScheduler) ProcessDueOnce() {
+	interval := time.Duration(ns.cfg.NotificationInterval) * time.Second
+	if interval < 30*time.Second {
+		interval = 30 * time.Second
+	}
+	ns.interval = interval
+	ns.processDue(interval)
+}
+
+func (ns *NotificationScheduler) processDue(interval time.Duration) []model.Event {
 	events, err := ns.eventRepo.FindEventsNeedingNotification()
 	if err != nil {
 		log.Printf("notification check error: %v", err)
-		time.Sleep(interval)
-		return
+		return nil
 	}
 	ns.notifyDue(events, interval)
 	ns.notifyDecisionsDue()
@@ -186,7 +199,7 @@ func (ns *NotificationScheduler) cycle(interval time.Duration) {
 	if ns.dayNotifier != nil {
 		ns.dayNotifier.NotifyDue()
 	}
-	time.Sleep(nextNotifyDelay(events, interval, time.Now()))
+	return events
 }
 
 func claimAndSend(claim func() (bool, error), send func() bool) (int, int, error) {
