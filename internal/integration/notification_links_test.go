@@ -28,6 +28,13 @@ type notificationReceiver struct {
 	host  string
 	mu    sync.Mutex
 	calls []capturedNotification
+	fail  bool
+}
+
+func (r *notificationReceiver) setFailing(fail bool) {
+	r.mu.Lock()
+	r.fail = fail
+	r.mu.Unlock()
 }
 
 func newNotificationReceiver(t *testing.T) *notificationReceiver {
@@ -46,6 +53,11 @@ func newNotificationReceiver(t *testing.T) *notificationReceiver {
 			return
 		}
 		receiver.mu.Lock()
+		if receiver.fail {
+			receiver.mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		receiver.calls = append(receiver.calls, capturedNotification{
 			token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "),
 			body:  payload.Body,

@@ -166,7 +166,7 @@ func TestEventListFilterSQL(t *testing.T) {
 	t.Run("past", func(t *testing.T) {
 		got := eventListFilterSQL("past")
 		required := append([]string{
-			"e.status IN ('completed', 'cancelled')",
+			"e.status IN ('completed', 'cancelled', 'postponed')",
 			"e.status = 'active'",
 			"IS NOT NULL",
 			"<= NOW()",

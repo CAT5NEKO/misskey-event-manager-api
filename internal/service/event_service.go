@@ -71,10 +71,24 @@ func normalizeTimings(t []int) ([]int, error) {
 
 func validEventStatus(status string) bool {
 	switch status {
-	case model.EventStatusActive, model.EventStatusCancelled, model.EventStatusCompleted:
+	case model.EventStatusActive, model.EventStatusCancelled, model.EventStatusCompleted, model.EventStatusPostponed:
 		return true
 	}
 	return false
+}
+
+func scheduleFixed(event *model.Event) bool {
+	if event.ScheduleMode == model.EventScheduleModeAmbiguous {
+		return event.FinalizedAt != nil
+	}
+	return event.EventDate != nil
+}
+
+func inactiveEventMessage(status string) string {
+	if status == model.EventStatusPostponed {
+		return "このイベントは延期されています"
+	}
+	return "このイベントは終了しています"
 }
 
 func validParticipantStatus(status string) bool {
@@ -481,6 +495,7 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 	origTiming := append([]int{}, event.NotificationTiming...)
 	origNotified := append(model.TimeArray{}, event.NotifiedAt...)
 	origCandidates := append([]string{}, event.CandidateDates...)
+	origStatus := event.Status
 
 	candidateDatesChanged := false
 	if input.Has("candidate_dates") {
@@ -538,6 +553,14 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 		if !validEventStatus(*input.Status) {
 			return nil, &ValidationError{Message: "ステータスが不正です"}
 		}
+		if *input.Status == model.EventStatusPostponed && origStatus != model.EventStatusPostponed {
+			if origStatus == model.EventStatusCancelled {
+				return nil, &ValidationError{Message: "中止済みのイベントは延期に変更できません"}
+			}
+			if !scheduleFixed(event) {
+				return nil, &ValidationError{Message: "予定が確定してから延期に設定できます"}
+			}
+		}
 		event.Status = *input.Status
 	}
 	if input.LinkOnly != nil {
@@ -563,7 +586,7 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 	if event.ScheduleMode == model.EventScheduleModeAmbiguous {
 		if candidateDatesChanged {
 			if event.Status != model.EventStatusActive {
-				return nil, &ValidationError{Message: "このイベントは終了しています"}
+				return nil, &ValidationError{Message: inactiveEventMessage(event.Status)}
 			}
 			if event.FinalizedAt != nil {
 				return nil, &ValidationError{Message: "日程が確定済みのため候補日を変更できません"}
@@ -599,7 +622,7 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 			return nil, &ValidationError{Message: "日程が確定済みのため回答を変更できません"}
 		}
 		if event.Status != model.EventStatusActive {
-			return nil, &ValidationError{Message: "このイベントは終了しています"}
+			return nil, &ValidationError{Message: inactiveEventMessage(event.Status)}
 		}
 		if event.Deadline == nil || !event.Deadline.After(now) {
 			return nil, &ValidationError{Message: "回答期限を過ぎたため変更できません"}
@@ -615,7 +638,7 @@ func (s *EventService) Update(eventID uuid.UUID, input model.UpdateEventInput, u
 		marksProvided = true
 	}
 
-	if err := s.eventRepo.Update(event, candidateDatesChanged, creatorMarks, marksProvided); err != nil {
+	if err := s.eventRepo.Update(event, candidateDatesChanged, creatorMarks, marksProvided, userID); err != nil {
 		switch {
 		case errors.Is(err, repository.ErrEventFinalized):
 			return nil, &ValidationError{Message: "日程が確定済みのため変更できません"}
@@ -675,7 +698,7 @@ func (s *EventService) Join(eventID uuid.UUID, userID uuid.UUID, input model.Joi
 		return nil, ErrEventNotFound
 	}
 	if event.Status != model.EventStatusActive {
-		return nil, &ValidationError{Message: "このイベントは終了しています"}
+		return nil, &ValidationError{Message: inactiveEventMessage(event.Status)}
 	}
 
 	isSurvey := event.ScheduleMode == model.EventScheduleModeAmbiguous && event.FinalizedAt == nil
@@ -795,7 +818,7 @@ func (s *EventService) SaveAvailability(eventID uuid.UUID, userID uuid.UUID, mar
 		return nil, &ValidationError{Message: "曖昧日程モードではありません"}
 	}
 	if event.Status != model.EventStatusActive {
-		return nil, &ValidationError{Message: "このイベントは終了しています"}
+		return nil, &ValidationError{Message: inactiveEventMessage(event.Status)}
 	}
 	if event.FinalizedAt != nil {
 		return nil, &ValidationError{Message: "日程が確定済みのため回答を変更できません"}
@@ -849,7 +872,7 @@ func (s *EventService) Finalize(eventID uuid.UUID, date string, userID uuid.UUID
 		return nil, &ValidationError{Message: "曖昧日程モードではありません"}
 	}
 	if event.Status != model.EventStatusActive {
-		return nil, &ValidationError{Message: "このイベントは終了しています"}
+		return nil, &ValidationError{Message: inactiveEventMessage(event.Status)}
 	}
 	if event.FinalizedAt != nil {
 		return nil, &ValidationError{Message: "日程はすでに確定済みです"}

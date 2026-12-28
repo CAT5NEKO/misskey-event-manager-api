@@ -1,0 +1,3 @@
+ALTER TABLE events
+    ADD COLUMN IF NOT EXISTS postponed_notified_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS postponed_by UUID REFERENCES users(id) ON DELETE SET NULL;

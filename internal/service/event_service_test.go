@@ -233,6 +233,7 @@ func TestValidEventStatus(t *testing.T) {
 		{model.EventStatusActive, true},
 		{model.EventStatusCancelled, true},
 		{model.EventStatusCompleted, true},
+		{model.EventStatusPostponed, true},
 		{"", false},
 		{"other", false},
 		{"ACTIVE", false},

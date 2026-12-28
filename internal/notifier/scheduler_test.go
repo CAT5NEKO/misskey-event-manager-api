@@ -597,6 +597,23 @@ func TestFinalizedDateIndex(t *testing.T) {
 	}
 }
 
+func TestBuildPostponedNotificationBody(t *testing.T) {
+	id := uuid.MustParse("40000000-0000-4000-8000-000000000000")
+	withURL := buildPostponedNotificationBody("新年会", id, "https://example.com", "fedi.example")
+	want := "[延期] 新年会\nイベントが延期になりました。詳細をご確認ください。\nhttps://example.com/events/" + id.String() + "?from=fedi.example"
+	if withURL != want {
+		t.Errorf("postponed body = %q, want %q", withURL, want)
+	}
+	withoutURL := buildPostponedNotificationBody("新年会", id, "", "fedi.example")
+	if withoutURL != "[延期] 新年会\nイベントが延期になりました。詳細をご確認ください。" {
+		t.Errorf("postponed body without URL = %q", withoutURL)
+	}
+	invalidHost := buildPostponedNotificationBody("新年会", id, "https://example.com", "bad host/path")
+	if invalidHost != "[延期] 新年会\nイベントが延期になりました。詳細をご確認ください。\nhttps://example.com/events/"+id.String() {
+		t.Errorf("postponed body with invalid host = %q", invalidHost)
+	}
+}
+
 func TestBuildFinalizeNotificationBodiesIncludeDate(t *testing.T) {
 	id := uuid.MustParse("10000000-0000-4000-8000-000000000000")
 	finalized := time.Date(2026, 12, 31, 23, 59, 59, 0, time.Local)
