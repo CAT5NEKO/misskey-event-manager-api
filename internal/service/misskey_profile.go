@@ -27,14 +27,10 @@ type misskeyProfileEntry struct {
 	expiresAt time.Time
 }
 
-type misskeyProfileFlight struct {
-	done chan struct{}
-}
-
 type misskeyProfileGuard struct {
 	mu          sync.Mutex
 	entries     map[string]misskeyProfileEntry
-	flights     map[string]*misskeyProfileFlight
+	flights     map[string]chan struct{}
 	attempts    map[string]time.Time
 	successTTL  time.Duration
 	failureTTL  time.Duration
@@ -46,7 +42,7 @@ type misskeyProfileGuard struct {
 func newMisskeyProfileGuard() *misskeyProfileGuard {
 	return &misskeyProfileGuard{
 		entries:     make(map[string]misskeyProfileEntry),
-		flights:     make(map[string]*misskeyProfileFlight),
+		flights:     make(map[string]chan struct{}),
 		attempts:    make(map[string]time.Time),
 		successTTL:  misskeyProfileSuccessTTL,
 		failureTTL:  misskeyProfileFailureTTL,
@@ -88,10 +84,10 @@ func (g *misskeyProfileGuard) get(ctx context.Context, key string, fetch func() 
 		g.mu.Unlock()
 		return entry.bio, entry.err
 	}
-	if flight, ok := g.flights[key]; ok {
+	if done, ok := g.flights[key]; ok {
 		g.mu.Unlock()
 		select {
-		case <-flight.done:
+		case <-done:
 			g.mu.Lock()
 			entry, ok := g.entries[key]
 			g.mu.Unlock()
@@ -108,8 +104,8 @@ func (g *misskeyProfileGuard) get(ctx context.Context, key string, fetch func() 
 		return "", ErrMisskeyProfileRateLimited
 	}
 	g.attempts[key] = now
-	flight := &misskeyProfileFlight{done: make(chan struct{})}
-	g.flights[key] = flight
+	done := make(chan struct{})
+	g.flights[key] = done
 	g.mu.Unlock()
 
 	bio, err := fetch()
@@ -122,7 +118,7 @@ func (g *misskeyProfileGuard) get(ctx context.Context, key string, fetch func() 
 	g.entries[key] = misskeyProfileEntry{bio: bio, err: err, expiresAt: now.Add(ttl)}
 	g.prune(now)
 	delete(g.flights, key)
-	close(flight.done)
+	close(done)
 	g.mu.Unlock()
 	return bio, err
 }
