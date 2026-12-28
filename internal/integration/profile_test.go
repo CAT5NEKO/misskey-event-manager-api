@@ -92,6 +92,11 @@ func insertProfileParticipant(t *testing.T, db *sql.DB, eventID, userID uuid.UUI
 
 func newProfileTestEnv(t *testing.T, db *sql.DB) *profileTestEnv {
 	t.Helper()
+	return newProfileTestEnvWithConfig(t, db, &config.Config{AllowedInstances: []string{"misskey.example"}})
+}
+
+func newProfileTestEnvWithConfig(t *testing.T, db *sql.DB, cfg *config.Config) *profileTestEnv {
+	t.Helper()
 	tc, err := auth.NewTokenCrypto(integrationEncryptionKey)
 	if err != nil {
 		t.Fatalf("crypto: %v", err)
@@ -103,7 +108,6 @@ func newProfileTestEnv(t *testing.T, db *sql.DB) *profileTestEnv {
 	auditRepo := repository.NewAuditLogRepo(db)
 	settingRepo := repository.NewSettingRepo(db)
 	instanceRepo := repository.NewInstanceRepo(db)
-	cfg := &config.Config{AllowedInstances: []string{"misskey.example"}}
 	jwtManager := auth.NewJWTManager("profile-access-secret", "profile-refresh-secret")
 	authService := service.NewAuthService(
 		cfg, userRepo, instanceRepo, repository.NewRefreshTokenRepo(db),
@@ -123,6 +127,7 @@ func newProfileTestEnv(t *testing.T, db *sql.DB) *profileTestEnv {
 	router.Group(func(r chi.Router) {
 		r.Use(middleware.AuthMiddleware(jwtManager, userRepo, authService))
 		r.Get("/api/auth/me/profile", authHandler.GetProfileSettings)
+		r.Get("/api/auth/me/profile/misskey", authHandler.GetMisskeyProfile)
 		r.Put("/api/auth/me/profile", authHandler.UpdateProfile)
 		r.Get("/api/users/{id}/profile", profileHandler.Get)
 		r.Get("/api/users/{id}/profile/events", profileHandler.GetEvents)
@@ -217,7 +222,7 @@ func TestProfileSettingsEndpoint(t *testing.T) {
 	if rec := env.request(t, http.MethodPut, "/api/auth/me/profile", `{"bio":"x"}`, token); rec.Code != http.StatusBadRequest {
 		t.Fatalf("partial body status = %d", rec.Code)
 	}
-	if rec := env.request(t, http.MethodPut, "/api/auth/me/profile", `{"bio":"`+strings.Repeat("あ", 201)+`","hide_past_events":false}`, token); rec.Code != http.StatusBadRequest {
+	if rec := env.request(t, http.MethodPut, "/api/auth/me/profile", `{"bio":"`+strings.Repeat("あ", 1501)+`","hide_past_events":false}`, token); rec.Code != http.StatusBadRequest {
 		t.Fatalf("too long status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	if rec := env.request(t, http.MethodPut, "/api/auth/me/profile", `{"bio":"secret\u202e","hide_past_events":false}`, token); rec.Code != http.StatusBadRequest {
@@ -277,10 +282,16 @@ func TestProfileSettingsEndpoint(t *testing.T) {
 		t.Errorf("audit details = %+v", details)
 	}
 
-	emoji200 := strings.Repeat("😀", 200)
-	validRec := env.request(t, http.MethodPut, "/api/auth/me/profile", `{"bio":"`+emoji200+`","hide_past_events":false}`, token)
+	emoji1500 := strings.Repeat("😀", 1500)
+	validRec := env.request(t, http.MethodPut, "/api/auth/me/profile", `{"bio":"`+emoji1500+`","hide_past_events":false}`, token)
 	if validRec.Code != http.StatusOK {
-		t.Fatalf("200 emoji status = %d body=%s", validRec.Code, validRec.Body.String())
+		t.Fatalf("1500 emoji status = %d body=%s", validRec.Code, validRec.Body.String())
+	}
+	if _, err := db.Exec(`UPDATE users SET bio=$1 WHERE id=$2`, strings.Repeat("あ", 1500), userID); err != nil {
+		t.Fatalf("db should accept 1500 chars: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE users SET bio=$1 WHERE id=$2`, strings.Repeat("あ", 1501), userID); err == nil {
+		t.Fatal("db check constraint should reject 1501 chars")
 	}
 	if rec := env.request(t, http.MethodPut, "/api/auth/me/profile", `{"bio":"a\u200bb","hide_past_events":false}`, token); rec.Code != http.StatusBadRequest {
 		t.Fatalf("zero width space status = %d", rec.Code)

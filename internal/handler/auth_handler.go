@@ -111,6 +111,31 @@ func (h *AuthHandler) GetProfileSettings(w http.ResponseWriter, r *http.Request)
 	respondJSON(w, http.StatusOK, settings)
 }
 
+func (h *AuthHandler) GetMisskeyProfile(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	userID, err := middleware.GetUserID(r)
+	if err != nil {
+		respondError(w, http.StatusUnauthorized, "認証が必要です")
+		return
+	}
+	bio, err := h.authService.GetMisskeyProfileBio(r.Context(), userID)
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrMisskeyProfileRateLimited):
+			respondError(w, http.StatusTooManyRequests, "取得リクエストが多すぎます。しばらく待ってから再度お試しください")
+		case errors.Is(err, service.ErrMisskeyProfileUnauthorized):
+			respondError(w, http.StatusBadGateway, "Misskeyの認証が無効です。再度ログインしてください")
+		case errors.Is(err, service.ErrMisskeyProfileUnavailable):
+			respondError(w, http.StatusBadGateway, "Misskeyのプロフィールを取得できませんでした")
+		default:
+			respondError(w, http.StatusInternalServerError, "プロフィール設定の取得に失敗しました")
+		}
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]string{"bio": bio})
+}
+
 func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	userID, err := middleware.GetUserID(r)
 	if err != nil {

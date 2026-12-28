@@ -15,16 +15,18 @@ import (
 )
 
 type AuthService struct {
-	cfg          *config.Config
-	userRepo     *repository.UserRepo
-	instanceRepo *repository.InstanceRepo
-	refreshRepo  *repository.RefreshTokenRepo
-	settingRepo  *repository.SettingRepo
-	auditRepo    *repository.AuditLogRepo
-	miauth       *auth.MiAuthClient
-	jwtManager   *auth.JWTManager
-	csrfStore    *auth.CSRFStore
-	crypto       *auth.TokenCrypto
+	cfg                  *config.Config
+	userRepo             *repository.UserRepo
+	instanceRepo         *repository.InstanceRepo
+	refreshRepo          *repository.RefreshTokenRepo
+	settingRepo          *repository.SettingRepo
+	auditRepo            *repository.AuditLogRepo
+	miauth               *auth.MiAuthClient
+	misskeyProfileClient *auth.MisskeyProfileClient
+	misskeyProfileGuard  *misskeyProfileGuard
+	jwtManager           *auth.JWTManager
+	csrfStore            *auth.CSRFStore
+	crypto               *auth.TokenCrypto
 }
 
 func NewAuthService(
@@ -42,7 +44,9 @@ func NewAuthService(
 	return &AuthService{
 		cfg: cfg, userRepo: userRepo, instanceRepo: instanceRepo,
 		refreshRepo: refreshRepo, settingRepo: settingRepo, auditRepo: auditRepo,
-		miauth: miauth, jwtManager: jwtManager, csrfStore: csrfStore, crypto: crypto,
+		miauth: miauth, misskeyProfileClient: auth.NewMisskeyProfileClient(cfg),
+		misskeyProfileGuard: newMisskeyProfileGuard(),
+		jwtManager:          jwtManager, csrfStore: csrfStore, crypto: crypto,
 	}
 }
 
