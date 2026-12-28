@@ -4,6 +4,7 @@ const (
 	EventStatusActive    = "active"
 	EventStatusCancelled = "cancelled"
 	EventStatusCompleted = "completed"
+	EventStatusPostponed = "postponed"
 
 	EventScheduleModeNormal    = "normal"
 	EventScheduleModeAmbiguous = "ambiguous"

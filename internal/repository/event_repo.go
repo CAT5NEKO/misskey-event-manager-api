@@ -25,53 +25,57 @@ type EventRepo struct {
 }
 
 type eventRow struct {
-	ID                 uuid.UUID       `db:"id"`
-	CreatorID          uuid.UUID       `db:"creator_id"`
-	Title              string          `db:"title"`
-	Description        *string         `db:"description"`
-	Location           *string         `db:"location"`
-	Notes              *string         `db:"notes"`
-	ContactURL         *string         `db:"contact_url"`
-	EventDate          *time.Time      `db:"event_date"`
-	Deadline           *time.Time      `db:"deadline"`
-	NotificationTiming pq.Int64Array   `db:"notification_timing"`
-	NotifiedAt         model.TimeArray `db:"notified_at"`
-	Status             string          `db:"status"`
-	LinkOnly           bool            `db:"link_only"`
-	LoginRequired      bool            `db:"login_required"`
-	ScheduleMode       string          `db:"schedule_mode"`
-	CandidateDates     pq.StringArray  `db:"candidate_dates"`
-	FinalizedAt        *time.Time      `db:"finalized_at"`
-	DecisionNotifiedAt *time.Time      `db:"decision_notified_at"`
-	FinalizeNotifiedAt *time.Time      `db:"finalize_notified_at"`
-	CreatedAt          time.Time       `db:"created_at"`
-	UpdatedAt          time.Time       `db:"updated_at"`
-	HasOGPImage        bool            `db:"has_ogp_image"`
+	ID                  uuid.UUID       `db:"id"`
+	CreatorID           uuid.UUID       `db:"creator_id"`
+	Title               string          `db:"title"`
+	Description         *string         `db:"description"`
+	Location            *string         `db:"location"`
+	Notes               *string         `db:"notes"`
+	ContactURL          *string         `db:"contact_url"`
+	EventDate           *time.Time      `db:"event_date"`
+	Deadline            *time.Time      `db:"deadline"`
+	NotificationTiming  pq.Int64Array   `db:"notification_timing"`
+	NotifiedAt          model.TimeArray `db:"notified_at"`
+	Status              string          `db:"status"`
+	LinkOnly            bool            `db:"link_only"`
+	LoginRequired       bool            `db:"login_required"`
+	ScheduleMode        string          `db:"schedule_mode"`
+	CandidateDates      pq.StringArray  `db:"candidate_dates"`
+	FinalizedAt         *time.Time      `db:"finalized_at"`
+	DecisionNotifiedAt  *time.Time      `db:"decision_notified_at"`
+	FinalizeNotifiedAt  *time.Time      `db:"finalize_notified_at"`
+	PostponedNotifiedAt *time.Time      `db:"postponed_notified_at"`
+	PostponedBy         *uuid.UUID      `db:"postponed_by"`
+	CreatedAt           time.Time       `db:"created_at"`
+	UpdatedAt           time.Time       `db:"updated_at"`
+	HasOGPImage         bool            `db:"has_ogp_image"`
 }
 
 func (r eventRow) toModel() model.Event {
 	e := model.Event{
-		ID:                 r.ID,
-		CreatorID:          r.CreatorID,
-		Title:              r.Title,
-		Description:        r.Description,
-		Location:           r.Location,
-		Notes:              r.Notes,
-		ContactURL:         r.ContactURL,
-		EventDate:          r.EventDate,
-		Deadline:           r.Deadline,
-		NotifiedAt:         r.NotifiedAt,
-		Status:             r.Status,
-		LinkOnly:           r.LinkOnly,
-		LoginRequired:      r.LoginRequired,
-		ScheduleMode:       r.ScheduleMode,
-		CandidateDates:     r.CandidateDates,
-		FinalizedAt:        r.FinalizedAt,
-		DecisionNotifiedAt: r.DecisionNotifiedAt,
-		FinalizeNotifiedAt: r.FinalizeNotifiedAt,
-		CreatedAt:          r.CreatedAt,
-		UpdatedAt:          r.UpdatedAt,
-		HasOGPImage:        r.HasOGPImage,
+		ID:                  r.ID,
+		CreatorID:           r.CreatorID,
+		Title:               r.Title,
+		Description:         r.Description,
+		Location:            r.Location,
+		Notes:               r.Notes,
+		ContactURL:          r.ContactURL,
+		EventDate:           r.EventDate,
+		Deadline:            r.Deadline,
+		NotifiedAt:          r.NotifiedAt,
+		Status:              r.Status,
+		LinkOnly:            r.LinkOnly,
+		LoginRequired:       r.LoginRequired,
+		ScheduleMode:        r.ScheduleMode,
+		CandidateDates:      r.CandidateDates,
+		FinalizedAt:         r.FinalizedAt,
+		DecisionNotifiedAt:  r.DecisionNotifiedAt,
+		FinalizeNotifiedAt:  r.FinalizeNotifiedAt,
+		PostponedNotifiedAt: r.PostponedNotifiedAt,
+		PostponedBy:         r.PostponedBy,
+		CreatedAt:           r.CreatedAt,
+		UpdatedAt:           r.UpdatedAt,
+		HasOGPImage:         r.HasOGPImage,
 	}
 	e.NotificationTiming = make([]int, 0, len(r.NotificationTiming))
 	for _, n := range r.NotificationTiming {
@@ -230,7 +234,7 @@ func eventListFilterSQL(filter string) string {
 	case "needs_finalize":
 		return " AND " + eventNeedsFinalizeCondition + " AND e.creator_id = :creator_id"
 	case "past":
-		return " AND (e.status IN ('completed', 'cancelled') OR (e.status = 'active' AND " + eventEffectiveExpiryAliased + " IS NOT NULL AND " + eventEffectiveExpiryAliased + " <= NOW()))"
+		return " AND (e.status IN ('completed', 'cancelled', 'postponed') OR (e.status = 'active' AND " + eventEffectiveExpiryAliased + " IS NOT NULL AND " + eventEffectiveExpiryAliased + " <= NOW()))"
 	}
 	return ""
 }
@@ -354,7 +358,7 @@ func (r *EventRepo) profileEventFilter(userID uuid.UUID, past bool) (string, map
 	))`
 	condition := "e.status = 'active' AND (" + eventEffectiveExpiryAliased + " IS NULL OR " + eventEffectiveExpiryAliased + " > NOW())"
 	if past {
-		condition = "(e.status IN ('completed', 'cancelled') OR (e.status = 'active' AND " + eventEffectiveExpiryAliased + " IS NOT NULL AND " + eventEffectiveExpiryAliased + " <= NOW()))"
+		condition = "(e.status IN ('completed', 'cancelled', 'postponed') OR (e.status = 'active' AND " + eventEffectiveExpiryAliased + " IS NOT NULL AND " + eventEffectiveExpiryAliased + " <= NOW()))"
 	}
 	return "e.link_only = FALSE AND " + membership + " AND " + condition, map[string]interface{}{"user_id": userID}
 }
@@ -438,7 +442,7 @@ func (r *EventRepo) ListAll(page, limit int) ([]model.Event, int, error) {
 	return events, total, nil
 }
 
-func (r *EventRepo) Update(event *model.Event, candidateDatesChanged bool, creatorMarks []string, marksProvided bool) error {
+func (r *EventRepo) Update(event *model.Event, candidateDatesChanged bool, creatorMarks []string, marksProvided bool, actorID uuid.UUID) error {
 	notifTiming := make(pq.Int64Array, 0, len(event.NotificationTiming))
 	for _, n := range event.NotificationTiming {
 		notifTiming = append(notifTiming, int64(n))
@@ -455,10 +459,11 @@ func (r *EventRepo) Update(event *model.Event, candidateDatesChanged bool, creat
 
 	var currentDates pq.StringArray
 	var finalizedAt *time.Time
+	var currentStatus string
 	if err := namedQueryRow(tx,
-		`SELECT candidate_dates, finalized_at FROM events WHERE id = :id FOR UPDATE`,
+		`SELECT candidate_dates, finalized_at, status FROM events WHERE id = :id FOR UPDATE`,
 		map[string]interface{}{"id": event.ID},
-		&currentDates, &finalizedAt,
+		&currentDates, &finalizedAt, &currentStatus,
 	); err != nil {
 		return err
 	}
@@ -532,6 +537,28 @@ func (r *EventRepo) Update(event *model.Event, candidateDatesChanged bool, creat
 	}
 	if !candidateDatesChanged {
 		event.CandidateDates = currentDates
+	}
+
+	postponedTransition := event.Status == model.EventStatusPostponed && currentStatus != model.EventStatusPostponed
+	leftPostponed := event.Status != model.EventStatusPostponed && currentStatus == model.EventStatusPostponed
+	if postponedTransition || leftPostponed {
+		var postponedBy interface{}
+		if postponedTransition {
+			postponedBy = actorID
+		}
+		if _, err := namedExec(tx,
+			`UPDATE events SET postponed_by = :postponed_by, postponed_notified_at = NULL WHERE id = :id`,
+			map[string]interface{}{"postponed_by": postponedBy, "id": event.ID},
+		); err != nil {
+			return err
+		}
+		if _, err := namedExec(tx,
+			`DELETE FROM event_notification_deliveries
+			WHERE event_id = :event_id AND notification_type = 'postponed'`,
+			map[string]interface{}{"event_id": event.ID},
+		); err != nil {
+			return err
+		}
 	}
 
 	if candidateDatesChanged {
@@ -782,6 +809,40 @@ func (r *EventRepo) FindEventsNeedingFinalizeNotification() ([]model.Event, erro
 	return events, nil
 }
 
+func (r *EventRepo) FindEventsNeedingPostponedNotification() ([]model.Event, error) {
+	rows, err := namedQueryx(r.db,
+		`SELECT id, creator_id, title, event_date, deadline, status, schedule_mode,
+		 postponed_notified_at, postponed_by, created_at, updated_at
+		FROM events WHERE status = 'postponed' AND postponed_notified_at IS NULL`,
+		map[string]interface{}{},
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	events := []model.Event{}
+	for rows.Next() {
+		var row eventRow
+		if err := rows.StructScan(&row); err != nil {
+			return nil, err
+		}
+		events = append(events, row.toModel())
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+func (r *EventRepo) SetPostponedNotifiedAt(eventID uuid.UUID, notifiedAt time.Time) error {
+	_, err := namedExec(r.db,
+		`UPDATE events SET postponed_notified_at = :notified_at WHERE id = :id`,
+		map[string]interface{}{"notified_at": notifiedAt, "id": eventID},
+	)
+	return err
+}
+
 func (r *EventRepo) FinalizeTx(eventID uuid.UUID, date string, eventDate time.Time, creatorID uuid.UUID) (bool, error) {
 	tx, err := r.db.Beginx()
 	if err != nil {
@@ -871,7 +932,7 @@ func (r *EventRepo) ListEventDayNotificationTargets(dayStart, dayEnd time.Time, 
 		FROM events e
 		JOIN event_participants ep ON ep.event_id = e.id AND ep.status = 'attending'
 		JOIN users u ON u.id = ep.user_id AND u.is_active AND u.notify_on_event_day
-		WHERE e.status <> 'cancelled'
+		WHERE e.status NOT IN ('cancelled', 'postponed')
 		AND e.event_date IS NOT NULL
 		AND e.event_date >= :day_start
 		AND e.event_date < :day_end
@@ -928,7 +989,7 @@ func (r *EventRepo) ClaimEventDayNotification(eventID, userID uuid.UUID, dateKey
 		JOIN event_participants ep ON ep.event_id = e.id AND ep.user_id = :user_id AND ep.status = 'attending'
 		JOIN users u ON u.id = ep.user_id AND u.is_active AND u.notify_on_event_day
 		WHERE e.id = :event_id
-		AND e.status <> 'cancelled'
+		AND e.status NOT IN ('cancelled', 'postponed')
 		AND e.event_date IS NOT NULL
 		AND e.event_date >= :day_start
 		AND e.event_date < :day_end

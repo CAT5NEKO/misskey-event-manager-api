@@ -78,7 +78,7 @@ func TestEventRepoCharacterizationRoundTrip(t *testing.T) {
 	got.LinkOnly = false
 	got.LoginRequired = false
 	got.NotificationTiming = []int{30}
-	if err := repo.Update(got, false, nil, false); err != nil {
+	if err := repo.Update(got, false, nil, false, uuid.Nil); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
 	after, err := repo.FindByID(ev.ID)

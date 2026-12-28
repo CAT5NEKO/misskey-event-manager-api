@@ -201,6 +201,7 @@ func (ns *NotificationScheduler) processDue(interval time.Duration) []model.Even
 	if ns.dayNotifier != nil {
 		ns.dayNotifier.NotifyDue()
 	}
+	ns.notifyPostponedDue()
 	return events
 }
 
@@ -401,6 +402,76 @@ func (ns *NotificationScheduler) notifyDue(events []model.Event, interval time.D
 	}
 }
 
+func (ns *NotificationScheduler) notifyPostponedDue() {
+	events, err := ns.eventRepo.FindEventsNeedingPostponedNotification()
+	if err != nil {
+		log.Printf("postponed notification check error: %v", err)
+		return
+	}
+	now := time.Now()
+	for _, event := range events {
+		key := "p:" + event.ID.String()
+		if !ns.canAttempt(key, now) {
+			continue
+		}
+		persist := func() error { return ns.eventRepo.SetPostponedNotifiedAt(event.ID, time.Now()) }
+		attempted := 0
+		succeeded := 0
+		handled := make(map[uuid.UUID]bool)
+		send := func(userID uuid.UUID) {
+			if handled[userID] {
+				return
+			}
+			handled[userID] = true
+			if event.PostponedBy != nil && *event.PostponedBy == userID {
+				return
+			}
+			user, err := ns.userRepo.FindByID(userID)
+			if err != nil || user == nil || !user.IsActive {
+				return
+			}
+			token, err := ns.userRepo.DecryptToken(user)
+			if err != nil {
+				log.Printf("failed to decrypt token for user %s: %v", user.ID, err)
+				return
+			}
+			body := buildPostponedNotificationBody(event.Title, event.ID, ns.cfg.PublicURL, user.MisskeyHost)
+			recipientAttempted, recipientSucceeded, err := claimAndSend(
+				func() (bool, error) {
+					return ns.eventRepo.ClaimEventNotification(event.ID, user.ID, "postponed", 0)
+				},
+				func() bool {
+					return ns.sendNotification(user.MisskeyHost, token, body)
+				},
+			)
+			if err != nil {
+				log.Printf("failed to claim postponed notification for event %s user %s: %v", event.ID, user.ID, err)
+			}
+			attempted += recipientAttempted
+			succeeded += recipientSucceeded
+		}
+
+		send(event.CreatorID)
+		participants, err := ns.participantRepo.ListByEvent(event.ID)
+		if err != nil {
+			log.Printf("failed to get participants for postponed event %s: %v", event.ID, err)
+			ns.fail(key, persist)
+			continue
+		}
+		for _, participant := range participants {
+			if participant.Status == model.ParticipantStatusDeclined {
+				continue
+			}
+			send(participant.UserID)
+		}
+		if attempted == 0 || succeeded == attempted {
+			ns.finish(key, persist)
+		} else {
+			ns.fail(key, persist)
+		}
+	}
+}
+
 func nextNotifyDelay(events []model.Event, interval time.Duration, now time.Time) time.Duration {
 	next := interval
 	for _, event := range events {
@@ -451,6 +522,10 @@ func eventLink(eventURLBase string, eventID uuid.UUID, recipientHost string) str
 		link += "?from=" + url.QueryEscape(normalizedHost)
 	}
 	return "\n" + link
+}
+
+func buildPostponedNotificationBody(title string, eventID uuid.UUID, eventURLBase, recipientHost string) string {
+	return fmt.Sprintf("[延期] %s\nイベントが延期になりました。詳細をご確認ください。%s", title, eventLink(eventURLBase, eventID, recipientHost))
 }
 
 func buildDecisionNotificationBody(title string, eventID uuid.UUID, eventURLBase, recipientHost string) string {
