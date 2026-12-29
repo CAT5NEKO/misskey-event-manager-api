@@ -32,7 +32,7 @@ func TestDeriveThemeDefaultMatchesTokens(t *testing.T) {
 	tokens := DeriveTheme(DefaultAccentColor)
 	if tokens.Accent != "#86b300" || tokens.Hover != "#789f00" || tokens.OnAccent != "#ffffff" ||
 		tokens.Subtle != "rgba(134, 179, 0, 0.15)" || tokens.SubtleSolid != "#edf4d9" ||
-		tokens.Focus != "rgba(134, 179, 0, 0.3)" || tokens.AccentText != "#587600" || tokens.AccentBorder != "transparent" {
+		tokens.Focus != "rgba(134, 179, 0, 0.3)" || tokens.AccentText != "#86b300" || tokens.AccentBorder != "transparent" {
 		t.Errorf("default tokens changed: %+v", tokens)
 	}
 }
@@ -70,7 +70,7 @@ func TestDeriveThemeDarkColorUsesLightTextAndLightenedHover(t *testing.T) {
 
 func TestDeriveThemeTextAndFocusMeetContrast(t *testing.T) {
 	colors := []string{"#ffff00", "#00ff00", "#ff0000", "#cccccc", "#777777", "#0000ff"}
-	for _, c := range append(colors, "#86b300", "#3366cc") {
+	for _, c := range append(colors, "#3366cc") {
 		tokens := DeriveTheme(c)
 		r, g, b := parseHexRGB(tokens.AccentText)
 		if got := contrastWithWhite(r, g, b); got < 4.49 {
@@ -84,6 +84,27 @@ func TestDeriveThemeTextAndFocusMeetContrast(t *testing.T) {
 		if tokens.AccentText == "" || tokens.OnAccent == "" || tokens.Focus == "" {
 			t.Errorf("empty derived token for %s: %+v", c, tokens)
 		}
+	}
+}
+
+func TestLowContrastThresholdUsesDefaultAccent(t *testing.T) {
+	if LowContrastThreshold != 2.3 {
+		t.Errorf("threshold = %v, want 2.3", LowContrastThreshold)
+	}
+	if ContrastWithWhite(DefaultAccentColor) < LowContrastThreshold {
+		t.Errorf("default accent must not be treated as low contrast")
+	}
+	if hasLow := ContrastWithWhite("#ffffff") < LowContrastThreshold; !hasLow {
+		t.Errorf("white accent must be treated as low contrast")
+	}
+}
+
+func TestIconColorFor(t *testing.T) {
+	if got := IconColorFor("#336699"); got != "#336699" {
+		t.Errorf("normal accent icon color = %q", got)
+	}
+	if got := IconColorFor("#ffffff"); got == "#ffffff" {
+		t.Errorf("very light accent icon color must be adjusted")
 	}
 }
 

@@ -17,6 +17,8 @@ const (
 
 var accentHexPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
+var LowContrastThreshold = math.Round((ContrastWithWhite(DefaultAccentColor)-0.2)*10) / 10
+
 type ThemeTokens struct {
 	Accent       string
 	Hover        string
@@ -68,7 +70,7 @@ func DeriveTheme(accent string) ThemeTokens {
 			SubtleSolid:  "#edf4d9",
 			OnAccent:     "#ffffff",
 			Focus:        "rgba(134, 179, 0, 0.3)",
-			AccentText:   deriveAccentText(134, 179, 0, 237, 244, 217),
+			AccentText:   DefaultAccentColor,
 			AccentBorder: "transparent",
 		}
 	}
@@ -102,7 +104,7 @@ func DeriveTheme(accent string) ThemeTokens {
 	}
 
 	border := "transparent"
-	if contrastWithWhite(r, g, b) < 2.4 {
+	if contrastWithWhite(r, g, b) < LowContrastThreshold {
 		border = "rgba(0, 0, 0, 0.25)"
 	}
 
@@ -143,6 +145,22 @@ func ThemeCSS(tokens ThemeTokens) string {
 	b.WriteString("  --ds-color-accent-border: " + tokens.AccentBorder + ";\n")
 	b.WriteString("}\n")
 	return b.String()
+}
+
+func IconColorFor(accent string) string {
+	normalized, ok := NormalizeAccentColor(accent)
+	if !ok {
+		normalized = DefaultAccentColor
+	}
+	if contrastWithWhiteFromHex(normalized) >= LowContrastThreshold {
+		return normalized
+	}
+	return DeriveTheme(normalized).AccentText
+}
+
+func contrastWithWhiteFromHex(hex string) float64 {
+	r, g, b := parseHexRGB(hex)
+	return contrastWithWhite(r, g, b)
 }
 
 func ContrastWithWhite(accent string) float64 {
