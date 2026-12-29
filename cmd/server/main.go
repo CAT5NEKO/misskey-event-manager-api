@@ -127,6 +127,16 @@ func main() {
 	notificationScheduler := notifier.NewNotificationScheduler(
 		cfg, eventRepo, participantRepo, availabilityRepo, userRepo, auditRepo,
 	)
+	notificationScheduler.SetNotificationIconProvider(func() string {
+		if cfg.PublicURL == "" {
+			return ""
+		}
+		info := service.ResolveBrandingInfo(settingRepo, brandingRepo)
+		if !info.HasCustomImage {
+			return ""
+		}
+		return cfg.PublicURL + service.BrandingIconURL(info.Revision)
+	})
 	notificationScheduler.Run()
 
 	go expiryLoop(eventRepo)

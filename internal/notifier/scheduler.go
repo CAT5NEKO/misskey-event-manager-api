@@ -61,11 +61,16 @@ type NotificationScheduler struct {
 	userRepo         *repository.UserRepo
 	auditRepo        *repository.AuditLogRepo
 
-	mu          sync.Mutex
-	interval    time.Duration
-	retry       map[string]*retryState
-	suppressed  map[string]bool
-	dayNotifier *EventDayNotifier
+	mu           sync.Mutex
+	interval     time.Duration
+	retry        map[string]*retryState
+	suppressed   map[string]bool
+	dayNotifier  *EventDayNotifier
+	iconProvider func() string
+}
+
+func (ns *NotificationScheduler) SetNotificationIconProvider(provider func() string) {
+	ns.iconProvider = provider
 }
 
 func NewNotificationScheduler(
@@ -628,6 +633,11 @@ func (ns *NotificationScheduler) sendSingleNotification(host, token, title strin
 func (ns *NotificationScheduler) sendNotification(host, token, body string) bool {
 	payload := map[string]interface{}{
 		"body": body,
+	}
+	if ns.iconProvider != nil {
+		if icon := strings.TrimSpace(ns.iconProvider()); icon != "" {
+			payload["icon"] = icon
+		}
 	}
 	payloadBytes, _ := json.Marshal(payload)
 
