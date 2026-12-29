@@ -45,6 +45,13 @@ func newTestSPAWithAppName(t *testing.T, get EventOGPGetter, getAppName AppNameG
 	return spa
 }
 
+func newTestSPAWithBranding(t *testing.T, get EventOGPGetter, getBrand BrandingGetter) *SPA {
+	t.Helper()
+	spa := newTestSPAWithAppName(t, get, func() string { return "" })
+	spa.SetBrandingGetter(getBrand)
+	return spa
+}
+
 func TestSPAInjectsAppName(t *testing.T) {
 	spa := newTestSPAWithAppName(t, func(id uuid.UUID) (EventOGPMeta, error) {
 		return EventOGPMeta{}, nil
@@ -203,10 +210,12 @@ func TestSPAInjectsOGPImageWhenPresent(t *testing.T) {
 	}
 }
 
-func TestSPANoOGPImageWhenAbsent(t *testing.T) {
+func TestSPAEventWithoutImageUsesDefaultOGPImage(t *testing.T) {
 	id := uuid.New()
-	spa := newTestSPA(t, func(id uuid.UUID) (EventOGPMeta, error) {
+	spa := newTestSPAWithBranding(t, func(id uuid.UUID) (EventOGPMeta, error) {
 		return EventOGPMeta{Title: "t", HasImage: false}, nil
+	}, func() BrandingMeta {
+		return BrandingMeta{Accent: "#336699", Revision: "123-336699", HasCustomImage: true}
 	})
 
 	req := httptest.NewRequest("GET", "/events/"+id.String(), nil)
@@ -215,14 +224,49 @@ func TestSPANoOGPImageWhenAbsent(t *testing.T) {
 	spa.ServeHTTP(rec, req)
 
 	body := rec.Body.String()
-	if strings.Contains(body, "og:image") {
-		t.Errorf("og:image must not be injected without an image: %s", body)
+	if !strings.Contains(body, `property="og:image" content="http://example.com/branding/og-image?v=123-336699"`) {
+		t.Errorf("default og:image fallback missing: %s", body)
 	}
-	if strings.Contains(body, "summary_large_image") {
-		t.Errorf("twitter:card must stay summary without an image: %s", body)
+	if !strings.Contains(body, `property="og:image:width" content="1200"`) {
+		t.Errorf("default og:image width missing: %s", body)
 	}
-	if !strings.Contains(body, `name="twitter:card" content="summary"`) {
-		t.Errorf("base summary card must be preserved: %s", body)
+	if !strings.Contains(body, `property="og:image:height" content="630"`) {
+		t.Errorf("default og:image height missing: %s", body)
+	}
+	if !strings.Contains(body, `name="twitter:card" content="summary_large_image"`) {
+		t.Errorf("twitter:card should be summary_large_image: %s", body)
+	}
+	if !strings.Contains(body, `<link rel="preload" as="image" href="/branding/icon?v=123-336699">`) {
+		t.Errorf("custom logo preload missing: %s", body)
+	}
+	if !strings.Contains(body, `<meta name="app-logo" content="/branding/icon?v=123-336699">`) {
+		t.Errorf("app-logo meta missing: %s", body)
+	}
+	if !strings.Contains(body, `<link rel="stylesheet" href="/branding/theme.css?v=336699">`) {
+		t.Errorf("theme css link missing: %s", body)
+	}
+	if !strings.Contains(body, `<meta name="theme-color" content="#336699">`) {
+		t.Errorf("theme-color missing: %s", body)
+	}
+}
+
+func TestSPACustomBrandingDoesNotLeakPreloadWithoutCustomImage(t *testing.T) {
+	spa := newTestSPAWithBranding(t, nil, func() BrandingMeta {
+		return BrandingMeta{Accent: "#336699", Revision: "default-336699", HasCustomImage: false}
+	})
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Host = "example.com"
+	rec := httptest.NewRecorder()
+	spa.ServeHTTP(rec, req)
+	body := rec.Body.String()
+	if strings.Contains(body, `name="app-logo"`) {
+		t.Errorf("app-logo must be omitted without custom image: %s", body)
+	}
+	if strings.Contains(body, `rel="preload" as="image"`) {
+		t.Errorf("preload must be omitted without custom image: %s", body)
+	}
+	if !strings.Contains(body, `property="og:image" content="http://example.com/branding/og-image?v=default-336699"`) {
+		t.Errorf("generated default og:image must still be present: %s", body)
 	}
 }
 

@@ -68,7 +68,7 @@ func newInstanceTestEnv(t *testing.T, db *sql.DB, allowedInstances []string, dev
 		auth.NewMiAuthClient(cfg), jwt, auth.NewCSRFStore(), tc,
 	)
 	adminService := service.NewAdminService(
-		cfg, userRepo, repository.NewEventRepo(db), instanceRepo, auditRepo, settingRepo, refreshRepo,
+		cfg, userRepo, repository.NewEventRepo(db), instanceRepo, auditRepo, settingRepo, refreshRepo, repository.NewBrandingRepo(db),
 	)
 	return &instanceTestEnv{
 		cfg: cfg, userRepo: userRepo, instanceRepo: instanceRepo,

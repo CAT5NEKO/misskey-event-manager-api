@@ -24,6 +24,7 @@ type AdminService struct {
 	auditRepo    *repository.AuditLogRepo
 	settingRepo  *repository.SettingRepo
 	refreshRepo  *repository.RefreshTokenRepo
+	brandingRepo *repository.BrandingRepo
 }
 
 func NewAdminService(
@@ -34,11 +35,13 @@ func NewAdminService(
 	auditRepo *repository.AuditLogRepo,
 	settingRepo *repository.SettingRepo,
 	refreshRepo *repository.RefreshTokenRepo,
+	brandingRepo *repository.BrandingRepo,
 ) *AdminService {
 	return &AdminService{
 		cfg: cfg, userRepo: userRepo, eventRepo: eventRepo,
 		instanceRepo: instanceRepo, auditRepo: auditRepo,
 		settingRepo: settingRepo, refreshRepo: refreshRepo,
+		brandingRepo: brandingRepo,
 	}
 }
 
@@ -469,6 +472,20 @@ func normalizeSettingValue(key string, value json.RawMessage) (json.RawMessage, 
 			return nil, &ValidationError{Message: "アプリ名は100文字以内で指定してください"}
 		}
 		encoded, err := json.Marshal(name)
+		if err != nil {
+			return nil, err
+		}
+		return encoded, nil
+	case AccentSettingKey:
+		var color string
+		if err := json.Unmarshal(value, &color); err != nil {
+			return nil, &ValidationError{Message: "アクセントカラーは文字列で指定してください"}
+		}
+		normalized, ok := NormalizeAccentColor(color)
+		if !ok {
+			return nil, &ValidationError{Message: "アクセントカラーは#RRGGBB形式で指定してください"}
+		}
+		encoded, err := json.Marshal(normalized)
 		if err != nil {
 			return nil, err
 		}

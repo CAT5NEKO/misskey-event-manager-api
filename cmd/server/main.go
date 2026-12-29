@@ -72,6 +72,7 @@ func main() {
 	auditRepo := repository.NewAuditLogRepo(db)
 	settingRepo := repository.NewSettingRepo(db)
 	refreshTokenRepo := repository.NewRefreshTokenRepo(db)
+	brandingRepo := repository.NewBrandingRepo(db)
 
 	authService := service.NewAuthService(
 		cfg, userRepo, instanceRepo, refreshTokenRepo, settingRepo, auditRepo,
@@ -85,13 +86,14 @@ func main() {
 	profileService := service.NewProfileService(userRepo, eventRepo, authService)
 
 	adminService := service.NewAdminService(
-		cfg, userRepo, eventRepo, instanceRepo, auditRepo, settingRepo, refreshTokenRepo,
+		cfg, userRepo, eventRepo, instanceRepo, auditRepo, settingRepo, refreshTokenRepo, brandingRepo,
 	)
 
 	authHandler := handler.NewAuthHandler(authService)
 	eventHandler := handler.NewEventHandler(eventService)
 	profileHandler := handler.NewProfileHandler(profileService)
 	adminHandler := handler.NewAdminHandler(adminService)
+	brandingHandler := handler.NewBrandingHandler(settingRepo, brandingRepo)
 
 	assetsFS, err := fs.Sub(static.FS, "frontend_dist")
 	if err != nil {
@@ -109,6 +111,15 @@ func main() {
 	if err != nil {
 		log.Printf("warning: frontend not built (SPA serving disabled): %v", err)
 		spa = nil
+	} else {
+		spa.SetBrandingGetter(func() web.BrandingMeta {
+			info := service.ResolveBrandingInfo(settingRepo, brandingRepo)
+			return web.BrandingMeta{
+				Accent:         info.AccentColor,
+				Revision:       info.Revision,
+				HasCustomImage: info.HasCustomImage,
+			}
+		})
 	}
 
 	adminService.SeedInstances()
@@ -116,6 +127,16 @@ func main() {
 	notificationScheduler := notifier.NewNotificationScheduler(
 		cfg, eventRepo, participantRepo, availabilityRepo, userRepo, auditRepo,
 	)
+	notificationScheduler.SetNotificationIconProvider(func() string {
+		if cfg.PublicURL == "" {
+			return ""
+		}
+		info := service.ResolveBrandingInfo(settingRepo, brandingRepo)
+		if !info.HasCustomImage {
+			return ""
+		}
+		return cfg.PublicURL + service.BrandingIconURL(info.Revision)
+	})
 	notificationScheduler.Run()
 
 	go expiryLoop(eventRepo)
@@ -153,20 +174,8 @@ func main() {
 			json.NewEncoder(w).Encode(map[string]string{"name": service.ResolveAppName(settingRepo)})
 		})
 
-		r.Get("/app/config", func(w http.ResponseWriter, r *http.Request) {
-			allowSelfDelete := true
-			setting, _ := settingRepo.Get("users.allow_self_delete")
-			if setting != nil {
-				var v bool
-				if err := json.Unmarshal(setting.Value, &v); err != nil {
-					allowSelfDelete = false
-				} else {
-					allowSelfDelete = v
-				}
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(fmt.Sprintf(`{"allow_self_delete":%v}`, allowSelfDelete)))
-		})
+		r.Get("/app/config", brandingHandler.AppConfig)
+		r.Get("/app/head", brandingHandler.AppHead)
 
 		r.Get("/ogp/events/{id}/image", eventHandler.GetOGPImage)
 		r.With(middleware.OptionalAuthMiddleware(jwtManager, userRepo, authService)).Get("/events/{id}", eventHandler.Get)
@@ -197,6 +206,14 @@ func main() {
 			r.Get("/events/{id}/image", eventHandler.GetEventImage)
 			r.With(middleware.BodyLimit(image.MaxInputBytes)).Post("/events/{id}/image", eventHandler.UploadImage)
 			r.Delete("/events/{id}/image", eventHandler.DeleteImage)
+
+			r.Group(func(r chi.Router) {
+				r.Use(middleware.AdminOnly)
+				r.Use(rateLimiter.AdminLimit)
+				r.Use(middleware.BodyLimit(12 << 20))
+				r.Get("/admin/branding", adminHandler.GetBranding)
+				r.Put("/admin/branding", adminHandler.UpdateBranding)
+			})
 
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.BodyLimit(1 << 20))
@@ -248,6 +265,12 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"status":"ok"}`))
 	})
+
+	r.Get("/branding/icon", brandingHandler.Icon)
+	r.Get("/branding/og-image", brandingHandler.OGImage)
+	r.Get("/branding/theme.css", brandingHandler.ThemeCSS)
+	r.Get("/favicon.ico", brandingHandler.Favicon)
+	r.Get("/manifest.json", brandingHandler.Manifest)
 
 	if spa != nil {
 		r.Get("/public/events/{id}", func(w http.ResponseWriter, r *http.Request) {

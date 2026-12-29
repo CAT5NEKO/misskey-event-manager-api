@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,6 +14,7 @@ const maxLimiters = 10000
 type RateLimiter struct {
 	general map[string]*rate.Limiter
 	admin   map[string]*rate.Limiter
+	asset   map[string]*rate.Limiter
 	mu      sync.Mutex
 }
 
@@ -20,6 +22,7 @@ func NewRateLimiter() *RateLimiter {
 	rl := &RateLimiter{
 		general: make(map[string]*rate.Limiter),
 		admin:   make(map[string]*rate.Limiter),
+		asset:   make(map[string]*rate.Limiter),
 	}
 	go rl.cleanupLoop()
 	return rl
@@ -34,6 +37,19 @@ func (rl *RateLimiter) getLimiter(key string) *rate.Limiter {
 		evictLimiters(rl.general)
 		limiter = rate.NewLimiter(rate.Limit(10), 50)
 		rl.general[key] = limiter
+	}
+	return limiter
+}
+
+func (rl *RateLimiter) getAssetLimiter(key string) *rate.Limiter {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	limiter, exists := rl.asset[key]
+	if !exists {
+		evictLimiters(rl.asset)
+		limiter = rate.NewLimiter(rate.Limit(20), 60)
+		rl.asset[key] = limiter
 	}
 	return limiter
 }
@@ -71,13 +87,22 @@ func (rl *RateLimiter) getAdminLimiter(key string) *rate.Limiter {
 func (rl *RateLimiter) GeneralLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ip := GetIPAddress(r)
-		limiter := rl.getLimiter(ip)
+		var limiter *rate.Limiter
+		if isBrandingAssetPath(r.URL.Path) {
+			limiter = rl.getAssetLimiter(ip)
+		} else {
+			limiter = rl.getLimiter(ip)
+		}
 		if !limiter.Allow() {
 			http.Error(w, `{"error":"リクエストが多すぎます。しばらく待ってください"}`, http.StatusTooManyRequests)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isBrandingAssetPath(path string) bool {
+	return strings.HasPrefix(path, "/branding/") || path == "/favicon.ico" || path == "/manifest.json"
 }
 
 func (rl *RateLimiter) AdminLimit(next http.Handler) http.Handler {
@@ -104,6 +129,11 @@ func (rl *RateLimiter) cleanupLoop() {
 		for key, limiter := range rl.admin {
 			if limiter.Tokens() >= float64(limiter.Burst()) {
 				delete(rl.admin, key)
+			}
+		}
+		for key, limiter := range rl.asset {
+			if limiter.Tokens() >= float64(limiter.Burst()) {
+				delete(rl.asset, key)
 			}
 		}
 		rl.mu.Unlock()

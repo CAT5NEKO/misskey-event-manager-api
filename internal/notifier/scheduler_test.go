@@ -1,6 +1,8 @@
 package notifier
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,6 +75,45 @@ func TestSendNotificationRejectsLocalTargetsInProduction(t *testing.T) {
 	}
 	if hits := atomic.LoadInt32(&hits); hits != 1 {
 		t.Errorf("development loopback notification hits = %d, want 1", hits)
+	}
+}
+
+func TestSendNotificationIconPayload(t *testing.T) {
+	var lastPayload map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		lastPayload = nil
+		_ = json.Unmarshal(body, &lastPayload)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	host := strings.TrimPrefix(server.URL, "http://")
+	scheduler := &NotificationScheduler{cfg: &config.Config{DevMode: true}}
+
+	if !scheduler.sendNotification(host, "token", "body") {
+		t.Fatal("notification without provider failed")
+	}
+	if _, ok := lastPayload["icon"]; ok {
+		t.Errorf("icon must be omitted without provider: %v", lastPayload)
+	}
+
+	scheduler.SetNotificationIconProvider(func() string { return "   " })
+	if !scheduler.sendNotification(host, "token", "body") {
+		t.Fatal("notification with empty provider failed")
+	}
+	if _, ok := lastPayload["icon"]; ok {
+		t.Errorf("empty icon must be omitted: %v", lastPayload)
+	}
+
+	scheduler.SetNotificationIconProvider(func() string { return "https://example.com/branding/icon?v=1" })
+	if !scheduler.sendNotification(host, "token", "body") {
+		t.Fatal("notification with icon failed")
+	}
+	if got := lastPayload["icon"]; got != "https://example.com/branding/icon?v=1" {
+		t.Errorf("icon = %v, want absolute branding url", got)
+	}
+	if got := lastPayload["body"]; got != "body" {
+		t.Errorf("body = %v", got)
 	}
 }
 
