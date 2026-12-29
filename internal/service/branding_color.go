@@ -7,12 +7,13 @@ import (
 	"regexp"
 	"strings"
 
+	"miSchedule/internal/model"
 	"miSchedule/internal/repository"
 )
 
 const (
 	DefaultAccentColor = "#86b300"
-	AccentSettingKey   = "theme.accent_color"
+	AccentSettingKey   = model.AccentColorSettingKey
 )
 
 var accentHexPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
