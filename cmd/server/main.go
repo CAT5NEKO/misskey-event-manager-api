@@ -174,23 +174,8 @@ func main() {
 			json.NewEncoder(w).Encode(map[string]string{"name": service.ResolveAppName(settingRepo)})
 		})
 
-		r.Get("/app/config", func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Cache-Control", "no-store")
-			json.NewEncoder(w).Encode(service.BuildAppConfig(settingRepo, brandingRepo))
-		})
-
-		r.Get("/app/head", func(w http.ResponseWriter, r *http.Request) {
-			info := service.ResolveBrandingInfo(settingRepo, brandingRepo)
-			meta := web.BrandingMeta{
-				Accent:         info.AccentColor,
-				Revision:       info.Revision,
-				HasCustomImage: info.HasCustomImage,
-			}
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Header().Set("Cache-Control", "no-store")
-			w.Write([]byte(web.BuildAppHead(r, service.ResolveAppName(settingRepo), meta)))
-		})
+		r.Get("/app/config", brandingHandler.AppConfig)
+		r.Get("/app/head", brandingHandler.AppHead)
 
 		r.Get("/ogp/events/{id}/image", eventHandler.GetOGPImage)
 		r.With(middleware.OptionalAuthMiddleware(jwtManager, userRepo, authService)).Get("/events/{id}", eventHandler.Get)

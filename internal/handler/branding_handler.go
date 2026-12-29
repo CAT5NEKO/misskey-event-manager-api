@@ -3,107 +3,179 @@ package handler
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"sync"
 
 	imgproc "miSchedule/internal/image"
 	"miSchedule/internal/middleware"
+	"miSchedule/internal/model"
 	"miSchedule/internal/repository"
 	"miSchedule/internal/service"
+	"miSchedule/internal/web"
 )
+
+const brandingCacheLimit = 64
+
+var allowedIconSizes = map[int]bool{
+	64:  true,
+	192: true,
+	512: true,
+}
+
+type brandingAssetCache struct {
+	mu      sync.Mutex
+	entries map[string][]byte
+	order   []string
+	limit   int
+}
+
+func newBrandingAssetCache(limit int) *brandingAssetCache {
+	return &brandingAssetCache{
+		entries: make(map[string][]byte),
+		limit:   limit,
+	}
+}
+
+func (c *brandingAssetCache) get(key string) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	data, ok := c.entries[key]
+	return data, ok
+}
+
+func (c *brandingAssetCache) set(key string, data []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.entries[key]; exists {
+		c.entries[key] = data
+		return
+	}
+	for len(c.entries) >= c.limit && len(c.order) > 0 {
+		oldest := c.order[0]
+		c.order = c.order[1:]
+		delete(c.entries, oldest)
+	}
+	c.entries[key] = data
+	c.order = append(c.order, key)
+}
 
 type BrandingHandler struct {
 	settingRepo  *repository.SettingRepo
 	brandingRepo *repository.BrandingRepo
+	cache        *brandingAssetCache
 }
 
 func NewBrandingHandler(settingRepo *repository.SettingRepo, brandingRepo *repository.BrandingRepo) *BrandingHandler {
-	return &BrandingHandler{settingRepo: settingRepo, brandingRepo: brandingRepo}
+	return &BrandingHandler{
+		settingRepo:  settingRepo,
+		brandingRepo: brandingRepo,
+		cache:        newBrandingAssetCache(brandingCacheLimit),
+	}
 }
 
 func (h *BrandingHandler) Icon(w http.ResponseWriter, r *http.Request) {
-	info := service.ResolveBrandingInfo(h.settingRepo, h.brandingRepo)
+	info, row := service.LoadBrandingSnapshot(h.settingRepo, h.brandingRepo)
 	size := imgproc.BrandingIconSize
 	if rawSize := r.URL.Query().Get("size"); rawSize != "" {
 		parsed, err := strconv.Atoi(rawSize)
-		if err != nil || parsed < 16 || parsed > imgproc.BrandingIconSize {
+		if err != nil || !allowedIconSizes[parsed] {
 			respondError(w, http.StatusBadRequest, "画像サイズが不正です")
 			return
 		}
 		size = parsed
 	}
-	var data []byte
-	var err error
-	if info.HasCustomImage {
-		row, getErr := h.brandingRepo.Get()
-		if getErr != nil {
-			respondError(w, http.StatusInternalServerError, "画像の取得に失敗しました")
-			return
-		}
-		if row == nil {
-			info.HasCustomImage = false
-		} else if size == imgproc.BrandingIconSize {
-			data = row.LogoPNG
-		} else {
-			data, err = imgproc.ResizeBrandingIcon(row.LogoPNG, size)
-		}
-	}
-	if len(data) == 0 && err == nil && !info.HasCustomImage {
-		data, err = imgproc.DefaultBrandingIcon(info.AccentColor, size)
-	}
+	forceDefault := r.URL.Query().Get("default") == "1"
+	data, err := h.iconBytes(info, row, size, forceDefault)
 	if err != nil {
 		respondError(w, http.StatusInternalServerError, "画像の生成に失敗しました")
 		return
 	}
-	writeBrandingImage(w, r, "image/png", data)
+	writeAsset(w, r, "image/png", imageCacheControl(r), data)
 }
 
 func (h *BrandingHandler) Favicon(w http.ResponseWriter, r *http.Request) {
-	info := service.ResolveBrandingInfo(h.settingRepo, h.brandingRepo)
-	var data []byte
-	if info.HasCustomImage {
-		if row, err := h.brandingRepo.Get(); err == nil && row != nil {
-			data, _ = imgproc.ResizeBrandingIcon(row.LogoPNG, 64)
-		}
+	info, row := service.LoadBrandingSnapshot(h.settingRepo, h.brandingRepo)
+	data, err := h.iconBytes(info, row, 64, false)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "画像の生成に失敗しました")
+		return
 	}
-	if len(data) == 0 {
-		generated, err := imgproc.DefaultBrandingIcon(info.AccentColor, 64)
-		if err != nil {
-			respondError(w, http.StatusInternalServerError, "画像の生成に失敗しました")
-			return
-		}
-		data = generated
-	}
-	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Write(data)
+	writeAsset(w, r, "image/png", "no-cache", data)
 }
 
 func (h *BrandingHandler) OGImage(w http.ResponseWriter, r *http.Request) {
-	info := service.ResolveBrandingInfo(h.settingRepo, h.brandingRepo)
-	var data []byte
-	if info.HasCustomImage {
-		if row, err := h.brandingRepo.Get(); err == nil && row != nil {
-			data = row.OGImageJPEG
-		}
+	info, row := service.LoadBrandingSnapshot(h.settingRepo, h.brandingRepo)
+	forceDefault := r.URL.Query().Get("default") == "1"
+	data, err := h.ogBytes(info, row, forceDefault)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "画像の生成に失敗しました")
+		return
 	}
-	if len(data) == 0 {
-		generated, err := imgproc.DefaultBrandingOGP(info.AccentColor)
+	writeAsset(w, r, "image/jpeg", imageCacheControl(r), data)
+}
+
+func (h *BrandingHandler) iconBytes(info service.BrandingInfo, row *model.InstanceBranding, size int, forceDefault bool) ([]byte, error) {
+	if info.HasCustomImage && row != nil && !forceDefault {
+		cacheKey := fmt.Sprintf("custom-icon-%s-%d", info.Revision, size)
+		if cached, ok := h.cache.get(cacheKey); ok {
+			return cached, nil
+		}
+		if size == imgproc.BrandingIconSize {
+			h.cache.set(cacheKey, row.LogoPNG)
+			return row.LogoPNG, nil
+		}
+		resized, err := imgproc.ResizeBrandingIcon(row.LogoPNG, size)
 		if err != nil {
-			respondError(w, http.StatusInternalServerError, "画像の生成に失敗しました")
-			return
+			return nil, err
 		}
-		data = generated
+		h.cache.set(cacheKey, resized)
+		return resized, nil
 	}
-	writeBrandingImage(w, r, "image/jpeg", data)
+	color := service.IconColorFor(info.AccentColor)
+	cacheKey := fmt.Sprintf("default-icon-%s-%d", color, size)
+	if cached, ok := h.cache.get(cacheKey); ok {
+		return cached, nil
+	}
+	generated, err := imgproc.DefaultBrandingIcon(color, size)
+	if err != nil {
+		return nil, err
+	}
+	h.cache.set(cacheKey, generated)
+	return generated, nil
+}
+
+func (h *BrandingHandler) ogBytes(info service.BrandingInfo, row *model.InstanceBranding, forceDefault bool) ([]byte, error) {
+	if info.HasCustomImage && row != nil && !forceDefault {
+		cacheKey := "custom-og-" + info.Revision
+		if cached, ok := h.cache.get(cacheKey); ok {
+			return cached, nil
+		}
+		h.cache.set(cacheKey, row.OGImageJPEG)
+		return row.OGImageJPEG, nil
+	}
+	cacheKey := "default-og-" + info.AccentColor
+	if cached, ok := h.cache.get(cacheKey); ok {
+		return cached, nil
+	}
+	generated, err := imgproc.DefaultBrandingOGP(info.AccentColor)
+	if err != nil {
+		return nil, err
+	}
+	h.cache.set(cacheKey, generated)
+	return generated, nil
 }
 
 func (h *BrandingHandler) ThemeCSS(w http.ResponseWriter, r *http.Request) {
 	accent := service.ResolveAccentColor(h.settingRepo)
-	w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	setBrandingCache(w, r)
-	w.Write([]byte(service.ThemeCSS(service.DeriveTheme(accent))))
+	css := service.ThemeCSS(service.DeriveTheme(accent))
+	cacheControl := "no-cache"
+	if r.URL.Query().Get("v") != "" {
+		cacheControl = "public, max-age=31536000, immutable"
+	}
+	writeAsset(w, r, "text/css; charset=utf-8", cacheControl, []byte(css))
 }
 
 func (h *BrandingHandler) Manifest(w http.ResponseWriter, r *http.Request) {
@@ -122,23 +194,39 @@ func (h *BrandingHandler) Manifest(w http.ResponseWriter, r *http.Request) {
 			{"src": iconBase + "&size=512", "sizes": "512x512", "type": "image/png"},
 		},
 	}
-	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	json.NewEncoder(w).Encode(manifest)
-}
-
-func writeBrandingImage(w http.ResponseWriter, r *http.Request, contentType string, data []byte) {
-	w.Header().Set("Content-Type", contentType)
-	setBrandingCache(w, r)
-	w.Write(data)
-}
-
-func setBrandingCache(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("v") != "" {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "マニフェストの生成に失敗しました")
 		return
 	}
-	w.Header().Set("Cache-Control", "no-cache")
+	writeAsset(w, r, "application/manifest+json; charset=utf-8", "no-cache", data)
+}
+
+func (h *BrandingHandler) AppConfig(w http.ResponseWriter, r *http.Request) {
+	data, err := json.Marshal(service.BuildAppConfig(h.settingRepo, h.brandingRepo))
+	if err != nil {
+		respondError(w, http.StatusInternalServerError, "設定の取得に失敗しました")
+		return
+	}
+	writeAsset(w, r, "application/json", "no-cache", data)
+}
+
+func (h *BrandingHandler) AppHead(w http.ResponseWriter, r *http.Request) {
+	info := service.ResolveBrandingInfo(h.settingRepo, h.brandingRepo)
+	meta := web.BrandingMeta{
+		Accent:         info.AccentColor,
+		Revision:       info.Revision,
+		HasCustomImage: info.HasCustomImage,
+	}
+	head := web.BuildAppHead(r, service.ResolveAppName(h.settingRepo), meta)
+	writeAsset(w, r, "text/html; charset=utf-8", "no-cache", []byte(head))
+}
+
+func imageCacheControl(r *http.Request) string {
+	if r.URL.Query().Get("v") != "" {
+		return "public, max-age=31536000, immutable"
+	}
+	return "no-cache"
 }
 
 func (h *AdminHandler) GetBranding(w http.ResponseWriter, r *http.Request) {
