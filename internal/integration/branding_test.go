@@ -79,6 +79,44 @@ func TestUpdateBrandingStoresSettingsAndImages(t *testing.T) {
 	}
 }
 
+func TestBrandingRepoSaveRollsBackOnFailure(t *testing.T) {
+	db := testDB(t)
+	resetDB(t, db)
+	if _, err := db.Exec(`DELETE FROM instance_branding`); err != nil {
+		t.Fatalf("clear branding: %v", err)
+	}
+	if _, err := db.Exec(`DELETE FROM system_settings WHERE key IN ('app.name', 'theme.accent_color')`); err != nil {
+		t.Fatalf("clear settings: %v", err)
+	}
+	adminID := seedUser(t, db, "transaction-admin")
+	repo := repository.NewBrandingRepo(db)
+	err := repo.Save(repository.BrandingSave{
+		AppName:     []byte(`"Changed App"`),
+		AccentColor: []byte(`not-json`),
+		UpdatedBy:   adminID,
+		HasImage:    true,
+		LogoPNG:     []byte("logo"),
+		OGImageJPEG: []byte("og"),
+	})
+	if err == nil {
+		t.Fatal("expected invalid JSON to fail")
+	}
+	var settingCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM system_settings WHERE key = 'app.name'`).Scan(&settingCount); err != nil {
+		t.Fatalf("count settings: %v", err)
+	}
+	if settingCount != 0 {
+		t.Errorf("app.name must be rolled back, count = %d", settingCount)
+	}
+	var brandingCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM instance_branding`).Scan(&brandingCount); err != nil {
+		t.Fatalf("count branding: %v", err)
+	}
+	if brandingCount != 0 {
+		t.Errorf("branding row must not exist, count = %d", brandingCount)
+	}
+}
+
 func TestUpdateBrandingValidation(t *testing.T) {
 	db := testDB(t)
 	resetDB(t, db)

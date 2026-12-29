@@ -8,6 +8,7 @@ import (
 	"time"
 
 	imgproc "miSchedule/internal/image"
+	"miSchedule/internal/model"
 	"miSchedule/internal/repository"
 
 	"github.com/google/uuid"
@@ -49,28 +50,35 @@ type AppConfig struct {
 	ThemeURL          string `json:"theme_url"`
 }
 
-func ResolveBrandingInfo(settingRepo *repository.SettingRepo, brandingRepo *repository.BrandingRepo) BrandingInfo {
+func LoadBrandingSnapshot(settingRepo *repository.SettingRepo, brandingRepo *repository.BrandingRepo) (BrandingInfo, *model.InstanceBranding) {
 	accent := ResolveAccentColor(settingRepo)
-	var updatedAt time.Time
-	hasCustom := false
+	var row *model.InstanceBranding
 	if brandingRepo != nil {
-		if row, err := brandingRepo.Get(); err == nil && row != nil {
-			hasCustom = true
-			updatedAt = row.UpdatedAt
+		if found, err := brandingRepo.Get(); err == nil {
+			row = found
 		}
+	}
+	hasCustom := row != nil
+	var updatedAt time.Time
+	if hasCustom {
+		updatedAt = row.UpdatedAt
 	}
 	imageRev := "default"
 	if hasCustom {
 		imageRev = fmt.Sprintf("%d", updatedAt.UnixNano())
 	}
 	accentPart := strings.TrimPrefix(accent, "#")
-	revision := imageRev + "-" + accentPart
 	return BrandingInfo{
 		AccentColor:    accent,
 		HasCustomImage: hasCustom,
-		Revision:       revision,
+		Revision:       imageRev + "-" + accentPart,
 		ThemeRevision:  accentPart,
-	}
+	}, row
+}
+
+func ResolveBrandingInfo(settingRepo *repository.SettingRepo, brandingRepo *repository.BrandingRepo) BrandingInfo {
+	info, _ := LoadBrandingSnapshot(settingRepo, brandingRepo)
+	return info
 }
 
 func BrandingIconURL(version string) string {
@@ -161,20 +169,16 @@ func (s *AdminService) UpdateBranding(input BrandingUpdateInput, adminID uuid.UU
 	if err != nil {
 		return nil, err
 	}
-	if err := s.settingRepo.Upsert("app.name", normalizedName, adminID); err != nil {
+	if err := s.brandingRepo.Save(repository.BrandingSave{
+		AppName:     normalizedName,
+		AccentColor: accentRaw,
+		UpdatedBy:   adminID,
+		HasImage:    hasIcon,
+		LogoPNG:     iconPNG,
+		OGImageJPEG: ogJPEG,
+		RemoveImage: input.RemoveImage,
+	}); err != nil {
 		return nil, err
-	}
-	if err := s.settingRepo.Upsert(AccentSettingKey, accentRaw, adminID); err != nil {
-		return nil, err
-	}
-	if hasIcon {
-		if err := s.brandingRepo.Upsert(iconPNG, ogJPEG); err != nil {
-			return nil, err
-		}
-	} else if input.RemoveImage {
-		if err := s.brandingRepo.Delete(); err != nil {
-			return nil, err
-		}
 	}
 	details := map[string]interface{}{
 		"accent_color":  normalizedAccent,
