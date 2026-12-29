@@ -476,6 +476,20 @@ func normalizeSettingValue(key string, value json.RawMessage) (json.RawMessage, 
 			return nil, err
 		}
 		return encoded, nil
+	case AccentSettingKey:
+		var color string
+		if err := json.Unmarshal(value, &color); err != nil {
+			return nil, &ValidationError{Message: "アクセントカラーは文字列で指定してください"}
+		}
+		normalized, ok := NormalizeAccentColor(color)
+		if !ok {
+			return nil, &ValidationError{Message: "アクセントカラーは#RRGGBB形式で指定してください"}
+		}
+		encoded, err := json.Marshal(normalized)
+		if err != nil {
+			return nil, err
+		}
+		return encoded, nil
 	case "notification.default_timing":
 		var timings []int
 		if err := json.Unmarshal(value, &timings); err != nil {

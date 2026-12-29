@@ -82,6 +82,25 @@ func TestResolveAppNameValue(t *testing.T) {
 	}
 }
 
+func TestNormalizeSettingValueAccentColor(t *testing.T) {
+	got, err := normalizeSettingValue(AccentSettingKey, json.RawMessage(`"#AABBCC"`))
+	if err != nil {
+		t.Fatalf("normalize accent: %v", err)
+	}
+	var decoded string
+	if err := json.Unmarshal(got, &decoded); err != nil {
+		t.Fatalf("unmarshal accent: %v", err)
+	}
+	if decoded != "#aabbcc" {
+		t.Errorf("accent = %q, want #aabbcc", decoded)
+	}
+	for _, raw := range []string{`"red"`, `"#fff"`, `123`, `"#gggggg"`} {
+		if _, err := normalizeSettingValue(AccentSettingKey, json.RawMessage(raw)); err == nil {
+			t.Errorf("accent %s accepted", raw)
+		}
+	}
+}
+
 func isValidationError(err error, target **ValidationError) bool {
 	ve, ok := err.(*ValidationError)
 	if ok {
