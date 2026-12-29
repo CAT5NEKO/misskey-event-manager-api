@@ -68,7 +68,7 @@ func DeriveTheme(accent string) ThemeTokens {
 			SubtleSolid:  "#edf4d9",
 			OnAccent:     "#ffffff",
 			Focus:        "rgba(134, 179, 0, 0.3)",
-			AccentText:   DefaultAccentColor,
+			AccentText:   deriveAccentText(134, 179, 0, 237, 244, 217),
 			AccentBorder: "transparent",
 		}
 	}
@@ -101,13 +101,6 @@ func DeriveTheme(accent string) ThemeTokens {
 		focusR, focusG, focusB = hslToRGB(h, s, focusL)
 	}
 
-	textR, textG, textB := r, g, b
-	textL := l
-	for contrastWithWhite(textR, textG, textB) < 4.5 && textL > 0 {
-		textL = clamp01(textL - 0.02)
-		textR, textG, textB = hslToRGB(h, s, textL)
-	}
-
 	border := "transparent"
 	if contrastWithWhite(r, g, b) < 2.4 {
 		border = "rgba(0, 0, 0, 0.25)"
@@ -120,9 +113,21 @@ func DeriveTheme(accent string) ThemeTokens {
 		SubtleSolid:  formatHex(solidR, solidG, solidB),
 		OnAccent:     onAccent,
 		Focus:        fmt.Sprintf("rgba(%d, %d, %d, 0.3)", focusR, focusG, focusB),
-		AccentText:   formatHex(textR, textG, textB),
+		AccentText:   deriveAccentText(r, g, b, solidR, solidG, solidB),
 		AccentBorder: border,
 	}
+}
+
+func deriveAccentText(r, g, b, solidR, solidG, solidB int) string {
+	h, s, l := rgbToHSL(r, g, b)
+	solidLum := relativeLuminance(solidR, solidG, solidB)
+	textR, textG, textB := r, g, b
+	textL := l
+	for (contrastWithWhite(textR, textG, textB) < 4.5 || contrastWithLuminance(textR, textG, textB, solidLum) < 4.5) && textL > 0 {
+		textL = clamp01(textL - 0.02)
+		textR, textG, textB = hslToRGB(h, s, textL)
+	}
+	return formatHex(textR, textG, textB)
 }
 
 func ThemeCSS(tokens ThemeTokens) string {
@@ -275,4 +280,9 @@ func relativeLuminance(r, g, b int) float64 {
 func contrastWithWhite(r, g, b int) float64 {
 	lum := relativeLuminance(r, g, b)
 	return 1.05 / (lum + 0.05)
+}
+
+func contrastWithLuminance(r, g, b int, backgroundLuminance float64) float64 {
+	lum := relativeLuminance(r, g, b)
+	return (backgroundLuminance + 0.05) / (lum + 0.05)
 }

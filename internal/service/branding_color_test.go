@@ -32,7 +32,7 @@ func TestDeriveThemeDefaultMatchesTokens(t *testing.T) {
 	tokens := DeriveTheme(DefaultAccentColor)
 	if tokens.Accent != "#86b300" || tokens.Hover != "#789f00" || tokens.OnAccent != "#ffffff" ||
 		tokens.Subtle != "rgba(134, 179, 0, 0.15)" || tokens.SubtleSolid != "#edf4d9" ||
-		tokens.Focus != "rgba(134, 179, 0, 0.3)" || tokens.AccentText != "#86b300" || tokens.AccentBorder != "transparent" {
+		tokens.Focus != "rgba(134, 179, 0, 0.3)" || tokens.AccentText != "#587600" || tokens.AccentBorder != "transparent" {
 		t.Errorf("default tokens changed: %+v", tokens)
 	}
 }
@@ -70,11 +70,16 @@ func TestDeriveThemeDarkColorUsesLightTextAndLightenedHover(t *testing.T) {
 
 func TestDeriveThemeTextAndFocusMeetContrast(t *testing.T) {
 	colors := []string{"#ffff00", "#00ff00", "#ff0000", "#cccccc", "#777777", "#0000ff"}
-	for _, c := range colors {
+	for _, c := range append(colors, "#86b300", "#3366cc") {
 		tokens := DeriveTheme(c)
 		r, g, b := parseHexRGB(tokens.AccentText)
 		if got := contrastWithWhite(r, g, b); got < 4.49 {
 			t.Errorf("accent text contrast for %s = %.2f (%s), want >= 4.5", c, got, tokens.AccentText)
+		}
+		sr, sg, sb := parseHexRGB(tokens.SubtleSolid)
+		solidLum := relativeLuminance(sr, sg, sb)
+		if got := contrastWithLuminance(r, g, b, solidLum); got < 4.49 {
+			t.Errorf("accent text on subtle solid contrast for %s = %.2f (%s), want >= 4.5", c, got, tokens.AccentText)
 		}
 		if tokens.AccentText == "" || tokens.OnAccent == "" || tokens.Focus == "" {
 			t.Errorf("empty derived token for %s: %+v", c, tokens)
