@@ -72,6 +72,7 @@ func main() {
 	auditRepo := repository.NewAuditLogRepo(db)
 	settingRepo := repository.NewSettingRepo(db)
 	refreshTokenRepo := repository.NewRefreshTokenRepo(db)
+	brandingRepo := repository.NewBrandingRepo(db)
 
 	authService := service.NewAuthService(
 		cfg, userRepo, instanceRepo, refreshTokenRepo, settingRepo, auditRepo,
@@ -85,13 +86,14 @@ func main() {
 	profileService := service.NewProfileService(userRepo, eventRepo, authService)
 
 	adminService := service.NewAdminService(
-		cfg, userRepo, eventRepo, instanceRepo, auditRepo, settingRepo, refreshTokenRepo,
+		cfg, userRepo, eventRepo, instanceRepo, auditRepo, settingRepo, refreshTokenRepo, brandingRepo,
 	)
 
 	authHandler := handler.NewAuthHandler(authService)
 	eventHandler := handler.NewEventHandler(eventService)
 	profileHandler := handler.NewProfileHandler(profileService)
 	adminHandler := handler.NewAdminHandler(adminService)
+	brandingHandler := handler.NewBrandingHandler(settingRepo, brandingRepo)
 
 	assetsFS, err := fs.Sub(static.FS, "frontend_dist")
 	if err != nil {
@@ -154,18 +156,9 @@ func main() {
 		})
 
 		r.Get("/app/config", func(w http.ResponseWriter, r *http.Request) {
-			allowSelfDelete := true
-			setting, _ := settingRepo.Get("users.allow_self_delete")
-			if setting != nil {
-				var v bool
-				if err := json.Unmarshal(setting.Value, &v); err != nil {
-					allowSelfDelete = false
-				} else {
-					allowSelfDelete = v
-				}
-			}
 			w.Header().Set("Content-Type", "application/json")
-			w.Write([]byte(fmt.Sprintf(`{"allow_self_delete":%v}`, allowSelfDelete)))
+			w.Header().Set("Cache-Control", "no-store")
+			json.NewEncoder(w).Encode(service.BuildAppConfig(settingRepo, brandingRepo))
 		})
 
 		r.Get("/ogp/events/{id}/image", eventHandler.GetOGPImage)
@@ -197,6 +190,14 @@ func main() {
 			r.Get("/events/{id}/image", eventHandler.GetEventImage)
 			r.With(middleware.BodyLimit(image.MaxInputBytes)).Post("/events/{id}/image", eventHandler.UploadImage)
 			r.Delete("/events/{id}/image", eventHandler.DeleteImage)
+
+			r.Group(func(r chi.Router) {
+				r.Use(middleware.AdminOnly)
+				r.Use(rateLimiter.AdminLimit)
+				r.Use(middleware.BodyLimit(12 << 20))
+				r.Get("/admin/branding", adminHandler.GetBranding)
+				r.Put("/admin/branding", adminHandler.UpdateBranding)
+			})
 
 			r.Group(func(r chi.Router) {
 				r.Use(middleware.BodyLimit(1 << 20))
@@ -248,6 +249,12 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"status":"ok"}`))
 	})
+
+	r.Get("/branding/icon", brandingHandler.Icon)
+	r.Get("/branding/og-image", brandingHandler.OGImage)
+	r.Get("/branding/theme.css", brandingHandler.ThemeCSS)
+	r.Get("/favicon.ico", brandingHandler.Favicon)
+	r.Get("/manifest.json", brandingHandler.Manifest)
 
 	if spa != nil {
 		r.Get("/public/events/{id}", func(w http.ResponseWriter, r *http.Request) {

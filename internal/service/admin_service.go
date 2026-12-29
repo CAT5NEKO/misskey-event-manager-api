@@ -24,6 +24,7 @@ type AdminService struct {
 	auditRepo    *repository.AuditLogRepo
 	settingRepo  *repository.SettingRepo
 	refreshRepo  *repository.RefreshTokenRepo
+	brandingRepo *repository.BrandingRepo
 }
 
 func NewAdminService(
@@ -34,11 +35,13 @@ func NewAdminService(
 	auditRepo *repository.AuditLogRepo,
 	settingRepo *repository.SettingRepo,
 	refreshRepo *repository.RefreshTokenRepo,
+	brandingRepo *repository.BrandingRepo,
 ) *AdminService {
 	return &AdminService{
 		cfg: cfg, userRepo: userRepo, eventRepo: eventRepo,
 		instanceRepo: instanceRepo, auditRepo: auditRepo,
 		settingRepo: settingRepo, refreshRepo: refreshRepo,
+		brandingRepo: brandingRepo,
 	}
 }
 

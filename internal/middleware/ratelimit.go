@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -70,6 +71,10 @@ func (rl *RateLimiter) getAdminLimiter(key string) *rate.Limiter {
 
 func (rl *RateLimiter) GeneralLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isBrandingAssetPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		ip := GetIPAddress(r)
 		limiter := rl.getLimiter(ip)
 		if !limiter.Allow() {
@@ -78,6 +83,10 @@ func (rl *RateLimiter) GeneralLimit(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func isBrandingAssetPath(path string) bool {
+	return strings.HasPrefix(path, "/branding/") || path == "/favicon.ico" || path == "/manifest.json"
 }
 
 func (rl *RateLimiter) AdminLimit(next http.Handler) http.Handler {
