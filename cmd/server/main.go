@@ -111,6 +111,15 @@ func main() {
 	if err != nil {
 		log.Printf("warning: frontend not built (SPA serving disabled): %v", err)
 		spa = nil
+	} else {
+		spa.SetBrandingGetter(func() web.BrandingMeta {
+			info := service.ResolveBrandingInfo(settingRepo, brandingRepo)
+			return web.BrandingMeta{
+				Accent:         info.AccentColor,
+				Revision:       info.Revision,
+				HasCustomImage: info.HasCustomImage,
+			}
+		})
 	}
 
 	adminService.SeedInstances()
@@ -159,6 +168,18 @@ func main() {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-store")
 			json.NewEncoder(w).Encode(service.BuildAppConfig(settingRepo, brandingRepo))
+		})
+
+		r.Get("/app/head", func(w http.ResponseWriter, r *http.Request) {
+			info := service.ResolveBrandingInfo(settingRepo, brandingRepo)
+			meta := web.BrandingMeta{
+				Accent:         info.AccentColor,
+				Revision:       info.Revision,
+				HasCustomImage: info.HasCustomImage,
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			w.Write([]byte(web.BuildAppHead(r, service.ResolveAppName(settingRepo), meta)))
 		})
 
 		r.Get("/ogp/events/{id}/image", eventHandler.GetOGPImage)
